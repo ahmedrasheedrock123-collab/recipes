@@ -4,7 +4,7 @@
 import { firstMatch, replace, trimWS, charCount } from './text-tools.js';
 
 const QUANTITY_PATTERN =
-  '^\\s*((?:\\d+\\s+)?\\d+(?:[./]\\d+)?|[¼½¾⅓⅔⅛]|\\d+\\s*[¼½¾⅓⅔⅛])(?:\\s*(?:-|–|to)\\s*\\d+(?:[./]\\d+)?)?\\s*(?:(?:g|kg|mg|ml|l|litres?|liters?|tsp|teaspoons?|tbsp|tablespoons?|cups?|oz|ounces?|lbs?|pounds?|cloves?|pinch(?:es)?|handfuls?|cans?|tins?|slices?|sprigs?|bunch(?:es)?|sticks?|pieces?)\\b\\.?)?';
+  '^\\s*(\\d+\\s*[¼½¾⅓⅔⅛]|(?:\\d+\\s+)?\\d+(?:[./]\\d+)?|[¼½¾⅓⅔⅛])(?:\\s*(?:-|–|to)\\s*\\d+(?:[./]\\d+)?)?\\s*(?:(?:g|kg|mg|ml|l|litres?|liters?|tsp|teaspoons?|tbsp|tablespoons?|cups?|oz|ounces?|lbs?|pounds?|cloves?|pinch(?:es)?|handfuls?|cans?|tins?|slices?|sprigs?|bunch(?:es)?|sticks?|pieces?)\\b\\.?)?';
 
 /** Words that describe an ingredient but don't identify it. */
 const DESCRIPTORS = new Set([

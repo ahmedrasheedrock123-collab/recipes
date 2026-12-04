@@ -18,8 +18,8 @@ It does the same jobs as the Simmer iPhone app, written as a web page:
 - **Tidy up & break down** (Claude section on every recipe): Claude fixes the formatting and
   rewrites the method as clear, swipe-sized steps with quantities. You see it on the edit
   screen first; nothing changes until you tap Save.
-- **Add recipes** by pasting text in any shape, or from Safari with the *Send to Simmer*
-  shortcut. Simmer tidies them into ingredients and steps, puts quantities into the steps
+- **Add recipes** with the **Add** button at the bottom: paste a link or text in any shape,
+  or write one yourself. Simmer tidies them into ingredients and steps, puts quantities into the steps
   ("Fry 1 chopped onion", not "Fry the onion") and sizes the steps for HomeView. A whole
   method in one paragraph becomes a few cards of one or two actions each, with about one timer
   per card. Tiny steps like "Wait 5 minutes." are joined to the next action.
@@ -28,6 +28,9 @@ It does the same jobs as the Simmer iPhone app, written as a web page:
 - **A photo for every recipe.** When a recipe arrives without one, Simmer suggests free-to-use
   photos (Creative Commons, from [Openverse](https://openverse.org)). Tap one to use it; its
   credit line is kept with the recipe and printed on its page. You can also choose your own.
+- **Servings − / +** on every recipe: the amounts in the ingredients (and the weights and
+  spoons in the steps) change to match. The shopping list and the HomeView page use the
+  servings you chose; the saved recipe keeps its own amounts.
 - **Plan** the week and keep a **Shopping** list.
 - **Cook on HomeView**: one tap publishes a tidy page for the recipe, waits until it's live,
   then opens it in Safari for Handoff or AirDrop to HomeView.
@@ -36,6 +39,9 @@ Everything you add stays on your iPhone. The only time anything leaves it is:
 
 - **Cook on HomeView:** the recipe is published as a page on your own GitHub site.
 - **Finding a photo:** only the recipe's title is sent to Openverse.
+- **Putting a recipe's photo on its page:** if the photo's own site won't let Simmer download
+  it, Simmer asks [wsrv.nl](https://wsrv.nl), a free public image service, to fetch it. Only
+  the photo's web address is sent.
 - **Claude:** the link or text you paste, or the recipe you ask Claude to tidy or work out
   nutrition for, is sent to Anthropic.
 
@@ -43,7 +49,7 @@ Everything you add stays on your iPhone. The only time anything leaves it is:
 
 ## What you need
 
-- An iPhone with iOS 17 or later (iOS 18+ recommended for the shortcut's Apple Intelligence step).
+- An iPhone with iOS 17 or later.
 - A free [GitHub](https://github.com) account. GitHub Pages hosts both the app and the recipe
   pages HomeView opens. HomeView needs a public `https://` address it can load itself.
 - About 20 minutes, once. You can do all of it on the iPhone in Safari.
@@ -110,9 +116,10 @@ Simmer publishes a recipe's page into the same repository, under `r/`. It needs 
 
 ### 7. Try it
 
-1. Recipes → **+** → **Add Sample Recipe**.
-2. Open it and tap **HomeView**. Simmer publishes the page and waits until GitHub serves it.
-   The first time takes about a minute; later it's usually 20–60 seconds. Then tap
+1. Tap **Add** at the bottom → **Add the Sample Recipe**.
+2. Open it and tap **Cook on HomeView**. The first time, Simmer publishes the page and waits
+   until GitHub serves it (30–60 seconds). After that, pages are made ready in the
+   background when you save or open a recipe, so this is usually a second or two. Then tap
    **Open in Safari**.
 3. With Safari showing the recipe, HomeView offers it through Handoff. Or tap **Share → AirDrop →
    HomeView** in Safari. On HomeView, tap **Start Cooking**.
@@ -122,8 +129,8 @@ For Handoff, both devices need the same Apple Account, Wi-Fi and Bluetooth on, a
 
 ### 8. Turn on Claude (optional, the easiest way to add recipes)
 
-With this on, you paste a recipe link (or any text) into **+ → Paste a Recipe** and tap
-**Import with Claude**. No shortcut needed.
+With this on, you tap **Add**, paste a recipe link (or any text) and tap
+**Import with Claude**.
 
 1. Go to **[console.anthropic.com](https://console.anthropic.com)** and sign up or sign in. This is
    separate from a Claude.ai subscription.
@@ -145,21 +152,16 @@ working, delete it in the console under API Keys.
 If Claude can't open a page (a few sites block it), copy the recipe text from the page and paste
 that instead. If Claude is unavailable, pasted text is still read by Simmer's simple rules.
 
-### 9. Add the "Send to Simmer" shortcut (optional)
-
-It lets you send a recipe from any web page in Safari. Build it once by following
-**[SHORTCUT.md](SHORTCUT.md)**. Simmer's Settings has buttons that copy the two pieces of text it
-needs, so you don't have to type them.
-
 ---
 
 ## Using it
 
 | To… | Do this |
 |---|---|
-| Add a recipe from a website | With Claude on: copy the page's link → **+** → **Paste a Recipe** → paste → **Import with Claude**. Without Claude: Safari → **Share** → **Send to Simmer**, then **+** → **Paste from Shortcut** |
-| Add a recipe you have as text | **+** → **Paste a Recipe**, paste, **Import Recipe**. Headings like "Ingredients" and "Method" help. |
-| Type one in | **+** → **Write It Myself** |
+| Add a recipe from a website | Copy the page's link → **Add** → **Paste** → **Import with Claude** (needs Claude, step 8). Without Claude, copy the recipe text from the page instead. |
+| Add a recipe you have as text | **Add** → **Paste**, then **Import Recipe**. Headings like "Ingredients" and "Method" help. |
+| Type one in | **Add** → **Write It Myself** |
+| Cook for more or fewer people | Recipe → **−** / **+** next to the servings. **Reset** goes back to the recipe's own amounts. |
 | See calories and macros | Recipe → **Claude** → **Calories & macros per serving**. Imports with Claude include them already. |
 | Clean up a messy recipe | Recipe → **Claude** → **Tidy up & break down**, check it, **Save** |
 | Fix tags | Edit → **Tags** (comma-separated), or **Suggest** |
@@ -170,10 +172,13 @@ needs, so you don't have to type them.
 | Shopping list | Recipe → **Add All to Shopping List**; the **Shopping** tab to tick off and share |
 | Stop publishing a recipe's page | Recipe → **⋯** → **Unpublish Page** (deletes the page; a new address is used next time) |
 
-Settings → **Cooking** has three switches:
+Settings → **Cooking** has four switches:
 
 - **Put quantities into steps.**
 - **Group steps for HomeView.**
+- **Get pages ready in advance** (on): publishes a recipe's page quietly when you save it or
+  first open it, so **Cook on HomeView** doesn't wait 30–60 seconds for GitHub. Turn it off if
+  you'd rather only recipes you cook get a page.
 - **Always open in Safari.** Keep this on: only the real Safari app can hand a page to HomeView,
   and Simmer's own browser sheet can't.
 
@@ -208,8 +213,15 @@ Backups never contain your GitHub token.
 
 - **Open Simmer from the Home Screen, not from a Safari tab.** iOS keeps a Home Screen web app's
   data separate from Safari's, so recipes saved in a Safari tab don't show up in the
-  Home Screen app (and the other way round). If the shortcut ever opens Simmer in Safari,
-  Simmer says so; open the Home Screen app and use **Paste from Shortcut** instead.
+  Home Screen app (and the other way round).
+- **Why does publishing take 30–60 seconds?** Every change to the repository makes GitHub
+  rebuild and redeploy the whole site before the new page can be opened; Simmer can't speed
+  that part up. It sends the photo and page in one change (one rebuild) and, with **Get pages
+  ready in advance**, does it before you need it.
+- **New app icon:** iOS keeps the icon from when you added Simmer to the Home Screen. To get
+  the new one: **Settings → Export Backup (JSON)** first (deleting the icon deletes the app's
+  data), delete Simmer from the Home Screen, add it again from Safari, then
+  **Settings → Import Backup…**. Your Claude key and GitHub token need pasting in again.
 - **"Safari didn't open?"** Simmer opens pages in the Safari app with a special link
   (`x-safari-https://…`). Apple doesn't document it. If a future iOS ignores it, use the
   **Safari didn't open?** link in the same box. It opens the page in a sheet inside Simmer,
@@ -244,7 +256,6 @@ web/
     js/db.js              IndexedDB (recipes, shopping)
     js/art.js             generated artwork and the HomeView glyph
     js/photos.js          Openverse photo suggestions
-    js/shortcut-script.js the shortcut's JavaScript and Apple Intelligence instructions
     js/claude.js          Import with Claude: loads the SDK, plain-language errors
     vendor/anthropic-sdk.js  the official Anthropic TypeScript SDK (v1.17.0), bundled with esbuild
     js/core/              logic with no DOM: ported from the Swift app
@@ -255,6 +266,7 @@ web/
       nutrition.js        per-serving totals from Claude's per-ingredient estimate; out-of-date check
       steps.js            step grouping for HomeView
       tags.js             smart tags
+      scale.js            servings − / +: scaling amounts in ingredients and steps
   tests/                  node:test unit tests
 ```
 

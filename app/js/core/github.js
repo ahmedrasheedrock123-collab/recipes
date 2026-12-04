@@ -81,6 +81,42 @@ export class GitHubPublisher {
     if (status !== 200 && status !== 201) throw this.fail(status, json);
   }
 
+  /**
+   * Writes several files in ONE commit (Git Data API). Every commit starts a GitHub Pages
+   * build, and builds run one after another, so one commit for the photo and the page is
+   * live roughly twice as fast as two. `files` is { path: string | Uint8Array }.
+   */
+  async putFiles(files, message) {
+    const repo = `/repos/${this.owner}/${this.repo}`;
+    const head = `heads/${this.branch.split('/').map(encodeURIComponent).join('/')}`;
+    const tree = [];
+    for (const [path, data] of Object.entries(files)) {
+      const [s, blob] = await this.call('POST', `${repo}/git/blobs`, { body: { content: toBase64(data), encoding: 'base64' } });
+      if (s !== 201) throw this.fail(s, blob);
+      tree.push({ path, mode: '100644', type: 'blob', sha: blob.sha });
+    }
+    for (let attempt = 0; ; attempt++) {
+      const [s1, ref] = await this.call('GET', `${repo}/git/ref/${head}`);
+      if (s1 === 404 || s1 === 409) {
+        // Empty repo or no such branch yet: the Contents API creates it, one file at a time.
+        for (const [path, data] of Object.entries(files)) await this.put(path, data, message);
+        return;
+      }
+      if (s1 !== 200) throw this.fail(s1, ref);
+      const parent = ref.object.sha;
+      const [s2, commit] = await this.call('GET', `${repo}/git/commits/${parent}`);
+      if (s2 !== 200) throw this.fail(s2, commit);
+      const [s3, newTree] = await this.call('POST', `${repo}/git/trees`, { body: { base_tree: commit.tree.sha, tree } });
+      if (s3 !== 201) throw this.fail(s3, newTree);
+      const [s4, newCommit] = await this.call('POST', `${repo}/git/commits`, { body: { message, tree: newTree.sha, parents: [parent] } });
+      if (s4 !== 201) throw this.fail(s4, newCommit);
+      const [s5, moved] = await this.call('PATCH', `${repo}/git/refs/${head}`, { body: { sha: newCommit.sha } });
+      if (s5 === 200) return;
+      if (s5 === 422 && attempt < 2) continue; // the branch moved meanwhile (another publish): redo on top of it
+      throw this.fail(s5, moved);
+    }
+  }
+
   async delete(path, message) {
     const sha = await this.sha(path);
     if (!sha) return;

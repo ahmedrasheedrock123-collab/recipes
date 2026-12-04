@@ -1,15 +1,15 @@
 // Offline support: keep the app's own files cached. Everything else (api.github.com, the published
 // recipe pages under ../r/, photos on other sites) goes straight to the network, untouched.
-const VERSION = 'simmer-v4';
+const VERSION = 'simmer-v6';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/db.js', 'js/art.js', 'js/icons.js',
   'js/core/text-tools.js', 'js/core/ingredient-line.js', 'js/core/step-enricher.js', 'js/core/heuristic-parser.js',
   'js/core/jsonld.js', 'js/core/recipe.js', 'js/core/page-renderer.js', 'js/core/github.js',
   'js/core/launcher.js', 'js/core/importer.js', 'js/core/steps.js', 'js/core/tags.js',
-  'js/photos.js', 'js/shortcut-script.js', 'js/claude.js', 'js/core/claude-import.js', 'js/core/nutrition.js', 'vendor/anthropic-sdk.js',
-  'brand/simmer-lockup-cream.svg', 'brand/simmer-mark.svg', 'brand/shakshuka.jpg',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
+  'js/photos.js', 'js/core/scale.js', 'js/claude.js', 'js/core/claude-import.js', 'js/core/nutrition.js', 'vendor/anthropic-sdk.js',
+  'brand/simmer-lockup-cream.svg', 'brand/simmer-mark.svg', 'brand/simmer-icon.svg', 'brand/shakshuka.jpg',
+  'icons/simmer-192.png', 'icons/simmer-512.png', 'icons/simmer-180.png',
 ];
 
 self.addEventListener('install', (event) => {

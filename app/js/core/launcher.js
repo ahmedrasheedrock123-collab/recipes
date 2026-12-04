@@ -14,11 +14,14 @@ export function publisherFor(s, fetchImpl) {
 /**
  * @param recipe     the stored recipe (mutated: published* fields)
  * @param heroJPEG   Uint8Array of the hero photo (or generated artwork)
+ * @param photoURL   the recipe's own photo on another site, when the app couldn't download it
+ *                   (most sites don't allow that). The page shows it straight from that site and
+ *                   falls back to hero.jpg (the artwork) if that site refuses.
  * @param onPhase    (phase, extra) => void   phases: preparing, uploading, waiting{seconds}
  * @param save       async (recipe) => void  persists publish state as it changes
  * @returns the live URL (with ?v=<hash> to skip GitHub Pages' 10-minute cache)
  */
-export async function publishRecipe({ recipe, settings, heroJPEG, onPhase = () => {}, save = async () => {},
+export async function publishRecipe({ recipe, settings, heroJPEG, photoURL = null, onPhase = () => {}, save = async () => {},
   fetchImpl = globalThis.fetch?.bind(globalThis), sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   now = () => Date.now(), timeoutSeconds = 180 }) {
   if (!isConfigured(settings)) throw new Error('Set up publishing in Settings first.');
@@ -28,7 +31,9 @@ export async function publishRecipe({ recipe, settings, heroJPEG, onPhase = () =
   const pageURL = siteBase(settings) + folder;
 
   const imageHash = await shortHash(heroJPEG);
-  const page = await renderPage(recipe, `${pageURL}hero.jpg?v=${imageHash}`);
+  const heroURL = `${pageURL}hero.jpg?v=${imageHash}`;
+  const remote = /^https:\/\//i.test(photoURL || '') ? photoURL : null;
+  const page = await renderPage(recipe, remote || heroURL, { fallbackURL: remote ? heroURL : null });
 
   onPhase('uploading');
   if (recipe.publishedURL !== pageURL) {
@@ -36,13 +41,13 @@ export async function publishRecipe({ recipe, settings, heroJPEG, onPhase = () =
     recipe.publishedImageHash = null;
     recipe.publishedHash = null;
   }
-  if (recipe.publishedImageHash !== imageHash) {
-    await publisher.put(folder + 'hero.jpg', heroJPEG, `Photo: ${recipe.title}`);
+  const changed = {};
+  if (recipe.publishedImageHash !== imageHash) changed[folder + 'hero.jpg'] = heroJPEG;
+  if (recipe.publishedHash !== page.hash) changed[folder + 'index.html'] = page.html;
+  if (Object.keys(changed).length) {
+    // One commit → one GitHub Pages build.
+    await publisher.putFiles(changed, `Recipe: ${recipe.title}`);
     recipe.publishedImageHash = imageHash;
-    await save(recipe);
-  }
-  if (recipe.publishedHash !== page.hash) {
-    await publisher.put(folder + 'index.html', page.html, `Recipe: ${recipe.title}`);
     recipe.publishedHash = page.hash;
   }
   recipe.publishedURL = pageURL;

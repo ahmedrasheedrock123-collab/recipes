@@ -13,7 +13,7 @@ import { publishRecipe, unpublishRecipe, isConfigured, publisherFor } from './co
 import { guessRepoFromLocation, siteBase } from './core/github.js';
 import { smartTags, mergeTags } from './core/tags.js';
 import { findPhotos, photoBlob } from './photos.js';
-import { SHORTCUT_JS, SHORTCUT_PROMPT } from './shortcut-script.js';
+import { scaleIngredient, scaleStep, baseServings, scaledRecipe } from './core/scale.js';
 import { importWithClaude, tidyWithClaude, nutritionWithClaude, checkKey, CLAUDE_MODELS } from './claude.js';
 import { perServing, nutritionStale } from './core/nutrition.js';
 
@@ -35,6 +35,7 @@ function loadSettings() {
     claudeKey: s.claudeKey ?? '',
     claudeModel: CLAUDE_MODELS[s.claudeModel] ? s.claudeModel : 'best',
     forceSafari: s.forceSafari ?? true,
+    prepareAhead: s.prepareAhead ?? true,
   };
 }
 const settings = loadSettings();
@@ -50,7 +51,7 @@ const state = {
   filter: 'all',
   search: '',
   detail: { id: null, section: 'ingredients', checked: new Set(), current: null, addedToList: false },
-  edit: null,           // { mode: 'new' | 'existing', id, draft, fromPayload, inSafari }
+  edit: null,           // { mode: 'new' | 'existing', id, draft, fromPayload, note }
   addText: '',
   launch: null,         // { id, phase, seconds, liveURL, error }
   setupLog: [], setupError: null, checking: false,
@@ -99,7 +100,7 @@ function render() {
   const screens = { home: homeView, r: detailView, edit: editView, review: editView, add: addView, plan: planView, shop: shopView, settings: settingsView };
   const screen = screens[r.name] || homeView;
   view.innerHTML = screen(r);
-  const tabs = { home: 'home', r: 'home', plan: 'plan', shop: 'shop', settings: 'settings' };
+  const tabs = { home: 'home', r: 'home', plan: 'plan', shop: 'shop', settings: 'settings', add: 'add' };
   document.body.classList.toggle('no-tabs', ['edit', 'review', 'add'].includes(r.name));
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tabs[r.name]));
   renderToast();
@@ -174,7 +175,6 @@ function homeView() {
         <h1 class="display">What are we<br>cooking tonight?</h1>
         ${n ? `<div class="count">${plural(n, 'recipe')} · ${plural(favs, 'favorite')}</div>` : ''}
       </div>
-      <button class="plus-btn" data-action="add-menu" aria-label="Add recipe">${icon('plus', 22, 2.4)}</button>
     </div>
     ${n ? `
       <label class="search">${icon('search', 18)}<input type="search" id="search" placeholder="Recipes, ingredients, cuisines" value="${esc(state.search)}" autocomplete="off" enterkeyhint="search"></label>
@@ -204,7 +204,7 @@ function emptyKitchen() {
   return `<div class="empty">
     <div class="empty-art"><div class="art"><img src="brand/shakshuka.jpg" alt="Eggs poaching in a cast-iron skillet of tomato sauce"></div><div class="badge"><img src="brand/simmer-mark.svg" alt="" width="40" height="40"></div></div>
     <h2>Your recipe box is empty</h2>
-    <p>Paste a recipe in any shape, or send one from Safari with the shortcut. Simmer tidies it into steps with quantities, ready for Start Cooking on HomeView.</p>
+    <p>Tap <b>Add</b> at the bottom and paste a recipe link or the recipe itself. Simmer tidies it into steps with quantities, ready for Start Cooking on HomeView.</p>
     <div class="stack">
       <a class="btn-accent" href="#/add">${icon('plus', 18, 2.4)} Add a Recipe</a>
       <button class="btn-quiet wide" data-action="sample">${icon('flask', 18)} Try the Sample Recipe</button>
@@ -218,12 +218,16 @@ function detailView({ id }) {
   const r = byId(id);
   if (!r) return `<div class="page"><div class="topbar"><a class="icon-btn" href="#/" aria-label="Back">${icon('back')}</a></div><div class="nothing"><strong>Recipe not found</strong>It may have been deleted.</div></div>`;
   const d = state.detail;
-  if (d.id !== r.id) Object.assign(d, { id: r.id, section: 'ingredients', checked: new Set(), current: null, addedToList: false });
+  if (d.id !== r.id) {
+    Object.assign(d, { id: r.id, section: 'ingredients', checked: new Set(), current: null, addedToList: false, servings: null, breakdown: false });
+    prepareAhead(r, { onlyIfNew: true });
+  }
+  const base = baseServings(r.yieldText), serves = d.servings || base, factor = base ? serves / base : 1;
   const busy = isBusy(r);
   const pills = [];
   if (r.prepMinutes > 0) pills.push(['hourglass', `Prep ${formatMinutes(r.prepMinutes)}`]);
   if (r.cookMinutes > 0) pills.push(['flame', `Cook ${formatMinutes(r.cookMinutes)}`]);
-  const label = [totalMinutes(r) > 0 && formatMinutes(totalMinutes(r)), servesText(r.yieldText), r.cuisine].filter(Boolean);
+  const label = [totalMinutes(r) > 0 && formatMinutes(totalMinutes(r)), base ? '' : servesText(r.yieldText), r.cuisine].filter(Boolean);
   const src = PARSE_SOURCES[r.parsedBy] || PARSE_SOURCES.manual;
   let host = '';
   try { host = r.sourceURL ? new URL(r.sourceURL).host : ''; } catch { host = r.sourceURL; }
@@ -250,6 +254,15 @@ function detailView({ id }) {
         <p class="cook-sub">${r.publishedURL ? 'Page is live · opens in Safari for Handoff' : 'Publishes a cook-along page and opens it in Safari'}</p>
       </div>
       ${claudeCardHTML(r)}
+      ${base ? `<div class="servings card">
+        <span><b>${servesNoun(r.yieldText, serves)}</b>${factor !== 1 ? `<small>Recipe makes ${base} · amounts adjusted</small>` : '<small>Tap − or + to change the amounts</small>'}</span>
+        <span class="stepper big">
+          <button data-action="servings" data-delta="-1" aria-label="Fewer" ${serves <= 1 ? 'disabled' : ''}>−</button>
+          <output aria-live="polite">${serves}</output>
+          <button data-action="servings" data-delta="1" aria-label="More" ${serves >= 99 ? 'disabled' : ''}>+</button>
+        </span>
+        ${factor !== 1 ? `<button class="mini-btn" data-action="servings-reset">Reset</button>` : ''}
+      </div>` : ''}
       <div class="segment ${d.section === 'steps' ? 'steps' : ''}" role="tablist">
         <button class="${d.section === 'ingredients' ? 'on' : ''}" data-action="section" data-section="ingredients" role="tab">Ingredients<i>${r.ingredients.length}</i></button>
         <button class="${d.section === 'steps' ? 'on' : ''}" data-action="section" data-section="steps" role="tab">Steps<i>${r.steps.length}</i></button>
@@ -258,14 +271,14 @@ function detailView({ id }) {
         <div class="stack">
           <ul class="rows card">${r.ingredients.map((line, i) => `
             <li><button class="row-btn ${d.checked.has(i) ? 'done' : ''}" data-action="check" data-index="${i}" aria-pressed="${d.checked.has(i)}">
-              <span class="check">${d.checked.has(i) ? icon('check', 14, 3) : ''}</span><span class="line-text">${ingredientText(line)}</span>
+              <span class="check">${d.checked.has(i) ? icon('check', 14, 3) : ''}</span><span class="line-text">${ingredientText(scaleIngredient(line, factor))}</span>
             </button></li>`).join('')}</ul>
           <button class="btn-quiet wide" data-action="to-list" data-id="${r.id}" ${d.addedToList ? 'disabled' : ''}>${icon(d.addedToList ? 'check' : 'basket', 18)} ${d.addedToList ? 'Added to Shopping List' : 'Add All to Shopping List'}</button>
         </div>` : `
         <div class="stack">
           <ol class="steps-list">${r.steps.map((s, i) => `
-            <li><button class="step ${d.current === i ? 'current' : ''}" data-action="step" data-index="${i}"><span class="num">${i + 1}</span><span>${stepHTML(s)}</span></button></li>`).join('')}</ol>
-          <p class="muted small" style="margin:2px 4px">Tap a step to keep your place. Times in orange become tappable timers on HomeView.</p>
+            <li><button class="step ${d.current === i ? 'current' : ''}" data-action="step" data-index="${i}"><span class="num">${i + 1}</span><span>${stepHTML(scaleStep(s, factor))}</span></button></li>`).join('')}</ol>
+          <p class="muted small" style="margin:2px 4px">Tap a step to keep your place. Times in orange become tappable timers on HomeView.${factor !== 1 ? ' Weights and spoons in the steps are adjusted for your servings; check counts like “2 onions” against the ingredients.' : ''}</p>
         </div>`}
       <div class="foot">
         <span>${icon(src.icon, 14)} ${esc(src.label)}</span>
@@ -273,6 +286,13 @@ function detailView({ id }) {
         ${r.imageCredit?.text ? `<a href="${esc(r.imageCredit.url || '#')}" target="_blank" rel="noopener" class="credit">${icon('photo', 14)} ${esc(r.imageCredit.text)}</a>` : ''}
       </div>
     </div></div>`;
+}
+
+/** The stepper's label: "4 servings", "12 cookies". */
+function servesNoun(yieldText, n) {
+  const word = (String(yieldText).match(/\d+(?:\s*[-–]\s*\d+)?\s*([^\d,(]+)/)?.[1] || '').trim().toLowerCase();
+  if (!word || /^(servings?|people|persons?|portions?)$/.test(word)) return `${n} serving${n === 1 ? '' : 's'}`;
+  return `${n} ${word}`;
 }
 
 /** "4 servings" → "Serves 4"; "12 cookies" → "Makes 12 cookies". */
@@ -347,7 +367,7 @@ async function runRecipeAI(r, kind) {
       const n = await nutritionWithClaude(opts);
       if (ai.controller.signal.aborted) { idle(); if (here()) render(); return; }
       const rec = byId(r.id);
-      if (rec) { rec.nutrition = n; await saveRecipe(rec); }
+      if (rec) { rec.nutrition = n; await saveRecipe(rec); prepareAhead(rec); }
       idle(); state.detail.breakdown = false;
       if (here()) { render(); flash('Nutrition added'); }
       return;
@@ -392,18 +412,76 @@ function safariLink(url) {
   return { href: url, target: '_blank' };
 }
 
-async function heroBytes(r) {
+/**
+ * The photo for the published page. A photo saved in the app is uploaded. A photo that lives on
+ * another site usually can't be downloaded by a web app (the site has to allow it, and most
+ * don't), even though the app can show it. Then the page shows it straight from that site
+ * (`photoURL`), with the artwork uploaded as a stand-in in case that site refuses.
+ */
+async function heroFor(r) {
   if (r.imageData?.startsWith('data:')) {
     const b64 = r.imageData.split(',')[1];
-    return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    return { bytes: Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), photoURL: null };
   }
   if (r.imageURL) {
-    try {
-      const resp = await fetch(r.imageURL, { mode: 'cors' });
-      if (resp.ok) return await resizeToJPEG(await resp.blob());
-    } catch { /* most sites don't allow it: use the artwork */ }
+    // 1. Straight from the site (works when the site allows it).
+    // 2. Through wsrv.nl, a free public image service that fetches the photo and lets web apps
+    //    read it. Only the photo's address is sent.
+    const tries = [r.imageURL, `https://wsrv.nl/?url=${encodeURIComponent(r.imageURL)}&w=1600&h=1600&fit=inside&we&output=jpg&q=82`];
+    for (const url of tries) {
+      try {
+        const resp = await fetch(url, { mode: 'cors' });
+        if (resp.ok && /^image\//.test(resp.headers.get('content-type') || '')) return { bytes: await resizeToJPEG(await resp.blob()), photoURL: null };
+      } catch { /* blocked: try the next way */ }
+    }
   }
-  return artJPEG(r.title || 'Recipe');
+  // 3. Link to it from the page, with the artwork as a stand-in.
+  return { bytes: await artJPEG(r.title || 'Recipe'), photoURL: r.imageURL || null };
+}
+
+/** The recipe as it's being cooked: at the servings chosen on its page. */
+function forCooking(r) {
+  const d = state.detail;
+  return d.id === r.id && d.servings ? scaledRecipe(r, d.servings) : r;
+}
+
+/**
+ * Publishes `page` (the recipe, or a copy at other servings) and records the publish state on the
+ * saved recipe `r` only, so a scaled copy never overwrites the recipe's own amounts.
+ */
+async function publishFor(r, page, onPhase = () => {}) {
+  const hero = await heroFor(r);
+  return publishRecipe({
+    recipe: page, settings, heroJPEG: hero.bytes, photoURL: hero.photoURL, onPhase,
+    save: async (p) => {
+      // Onto the recipe as it is saved now (it may have been edited while this was uploading).
+      const cur = byId(r.id);
+      if (!cur) return; // deleted meanwhile
+      Object.assign(cur, { publishedURL: p.publishedURL, publishedHash: p.publishedHash, publishedImageHash: p.publishedImageHash });
+      await saveRecipe(cur);
+    },
+  });
+}
+
+/**
+ * GitHub Pages takes 30–60 seconds to put a new page live, whatever we do. So when a recipe is
+ * saved (or first opened), its page is published quietly in the background, and Cook on HomeView
+ * finds it already live. Off in Settings → Cooking → Get pages ready in advance.
+ */
+const preparing = new Map(); // recipe id → promise
+const prepareAgain = new Set(); // saved again while uploading: publish the newer version after
+function prepareAhead(r, { onlyIfNew = false } = {}) {
+  if (!r || !settings.prepareAhead || !isConfigured(settings) || !navigator.onLine) return;
+  if (onlyIfNew && r.publishedHash) return;
+  if (preparing.has(r.id)) { if (!onlyIfNew) prepareAgain.add(r.id); return; }
+  const job = (async () => {
+    try { await publishFor(r, { ...r }); } catch { /* Cook on HomeView will try again and show the error */ }
+    finally {
+      preparing.delete(r.id);
+      if (prepareAgain.delete(r.id)) prepareAhead(byId(r.id));
+    }
+  })();
+  preparing.set(r.id, job);
 }
 
 async function sendToHomeView(r) {
@@ -413,12 +491,13 @@ async function sendToHomeView(r) {
   const setPhase = (phase, extra = {}) => { state.launch = { id: r.id, phase, ...extra }; refreshDetailButtons(); renderToast(); };
   try {
     setPhase('preparing');
-    const hero = await heroBytes(r);
-    const liveURL = await publishRecipe({
-      recipe: r, settings, heroJPEG: hero,
-      onPhase: (phase, extra) => setPhase(phase, extra),
-      save: saveRecipe,
-    });
+    if (preparing.has(r.id)) {
+      // Already on its way up: wait for that instead of uploading twice.
+      const t0 = Date.now();
+      const tick = setInterval(() => setPhase('waiting', { seconds: Math.floor((Date.now() - t0) / 1000) }), 1000);
+      try { await preparing.get(r.id); } finally { clearInterval(tick); }
+    }
+    const liveURL = await publishFor(r, forCooking(r), (phase, extra) => setPhase(phase, extra));
     setPhase('ready', { liveURL });
   } catch (err) {
     setPhase('failed', { error: err.message || String(err) });
@@ -479,10 +558,10 @@ function openSetupSheet() {
 
 function addView() {
   const t = state.addText;
-  const kind = !t.trim() ? '' : looksLikePayload(t) ? 'From shortcut' : linkIn(t) && t.trim().length < 400 ? 'Link' : 'Text';
+  const kind = !t.trim() ? '' : looksLikePayload(t) ? 'Recipe data' : linkIn(t) && t.trim().length < 400 ? 'Link' : 'Text';
   const ai = hasClaude(), busy = state.claude.busy;
   return `<div class="page">
-    <div class="topbar"><div class="side"><a class="link-btn" href="#/">Cancel</a></div><div class="title">Add Recipe</div><div class="side right"><button class="link-btn" data-action="write-it">Write It</button></div></div>
+    <div class="topbar"><div class="side"><a class="link-btn" href="#/">Cancel</a></div><div class="title">Add Recipe</div><div class="side right"></div></div>
     <h1 class="display" style="font-size:24px;margin:12px 0 16px">${ai ? 'Paste a recipe link, or the recipe itself.' : "Paste the recipe itself — however it's written."}</h1>
     <textarea id="add-text" class="paste-box" ${busy ? 'disabled' : ''} placeholder="Grandma's dal&#10;2 cups red lentils&#10;1 onion, chopped&#10;…&#10;Fry the onion for 8 minutes…">${esc(t)}</textarea>
     <div class="row-actions">
@@ -494,10 +573,14 @@ function addView() {
     <div id="add-msg">${busy ? claudeProgressHTML() : ''}</div>
     <div class="card tips">${ai ? `
       <div>${icon('sparkles', 18)}<span><b style="color:var(--ink)">Claude is on.</b> Paste a link from any recipe site, or text from anywhere (notes, captions, a message). Claude reads it and fills in the steps with quantities, times, tags and a photo.</span></div>` : `
-      <div>${icon('share', 18)}<span><b style="color:var(--ink)">From a website:</b> in Safari tap Share → <i>Send to Simmer</i>. The shortcut reads the recipe, copies it, and you tap Paste here.</span></div>
       <div>${icon('quote', 18)}<span><b style="color:var(--ink)">Text:</b> notes, captions or a typed recipe. Headings like “Ingredients” and “Method” help. Simple rules read it here, so check the result.</span></div>
       <div>${icon('sparkles', 18)}<span><b style="color:var(--ink)">Want to just paste a link?</b> Add a Claude key in <a href="#/settings" style="color:var(--saffron)">Settings</a>.</span></div>`}
       <div>${icon('seal', 18)}<span>You review everything before it's saved.</span></div>
+    </div>
+    <h2 class="section">Other ways to add</h2>
+    <div class="form-group other-ways">
+      <button class="add-line" data-action="write-it">${icon('pencil', 18)} Write It Myself</button>
+      <button class="add-line" data-action="sample">${icon('flask', 18)} Add the Sample Recipe</button>
     </div>
     </div>
     <div class="bottom-bar"><button class="btn-accent" data-action="run-import" ${t.trim() && !busy ? '' : 'disabled'}>${icon(ai ? 'sparkles' : 'wand', 18)} ${ai ? 'Import with Claude' : 'Import Recipe'}</button></div>`;
@@ -556,7 +639,7 @@ function runImport(text) {
     const linkOnly = link && t.length < 400 && t.replace(link, '').trim().length < 40;
     if (hasClaude()) { runWithClaude(linkOnly ? { url: link } : { text: t }); return; }
     if (linkOnly) {
-      msg.innerHTML = `<div class="note warn" style="margin-bottom:14px"><b>Links can't be read inside the app</b>Web pages don't let other sites read them. Add a Claude key in <a href="#/settings" style="color:var(--saffron)">Settings</a> and links just work. Or open the link in Safari and use Share → <i>Send to Simmer</i>, or copy the recipe text from the page and paste it here.</div>`;
+      msg.innerHTML = `<div class="note warn" style="margin-bottom:14px"><b>Links can't be read inside the app</b>Web pages don't let other sites read them. Add a Claude key in <a href="#/settings" style="color:var(--saffron)">Settings</a> and links just work. Or copy the recipe text from the page and paste it here.</div>`;
       return;
     }
     const d = importText(t, settings);
@@ -601,7 +684,6 @@ function editView({ name, id }) {
   }
   const e = state.edit, d = e.draft;
   const src = PARSE_SOURCES[d.parsedBy] || PARSE_SOURCES.manual;
-  const inSafari = e.fromPayload && isIOS() && !isStandalone();
   const lineRows = (list, kind) => list.map((text, i) => `
     <div class="line-row">${kind === 'steps' ? `<span class="n">${i + 1}</span>` : ''}
       <textarea rows="1" data-autosize data-list="${kind}" data-index="${i}" placeholder="${kind === 'steps' ? 'Describe this step' : 'e.g. 2 tbsp olive oil'}">${esc(text)}</textarea>
@@ -618,7 +700,6 @@ function editView({ name, id }) {
       <div class="side right"><button class="link-btn" data-action="save-edit" id="save-btn" ${d.title.trim() ? '' : 'disabled'}>Save</button></div>
     </div>
     ${e.note ? `<div class="note ${e.noteTitle ? 'ai' : 'warn'}" style="margin-top:10px"><b>${esc(e.noteTitle || 'Check this one')}</b>${esc(e.note)}</div>` : ''}
-    ${inSafari ? `<div class="note warn" style="margin-top:10px"><b>This opened in Safari, not in Simmer</b>Recipes saved here stay in Safari. The shortcut also copied the recipe: open Simmer from your Home Screen, tap +, then Paste.</div>` : ''}
     <div class="edit-hero" id="edit-hero">${artwork({ title: d.title, imageData: d.imageData, imageURL: d.imageURL }, 720, 380)}
       <div class="bar"><span class="glass">${icon(src.icon, 13)} ${esc(src.label)}</span>
         <span style="display:flex;gap:8px">${d.imageData || d.imageURL ? `<button class="glass-round" data-action="remove-photo" aria-label="Remove photo">${icon('x', 16)}</button>` : ''}
@@ -700,6 +781,7 @@ async function saveEdit() {
   if (e.mode === 'new') r = applyDraft(newRecipe(), e.draft);
   else r = applyDraft(structuredClone(byId(e.id)), e.draft);
   await saveRecipe(r);
+  prepareAhead(r);
   state.edit = null;
   state.addText = '';
   if (e.mode === 'new') { history.replaceState(null, '', '#/'); go(`#/r/${encodeURIComponent(r.id)}`); }
@@ -767,7 +849,6 @@ function newShopItem(text, source = '') {
 
 // ───────────────────────── Settings ─────────────────────────
 
-function appURL() { return location.origin + location.pathname; }
 
 function settingsView() {
   const s = settings;
@@ -803,19 +884,10 @@ function settingsView() {
       <label class="field"><span class="grow">Put quantities into steps</span><input type="checkbox" class="toggle" data-setting-bool="quantitiesInSteps" ${s.quantitiesInSteps ? 'checked' : ''}></label>
       <label class="field"><span class="grow">Group steps for HomeView</span><input type="checkbox" class="toggle" data-setting-bool="splitSteps" ${s.splitSteps ? 'checked' : ''}></label>
       <label class="field"><span class="grow">Always open in Safari</span><input type="checkbox" class="toggle" data-setting-bool="forceSafari" ${s.forceSafari ? 'checked' : ''}></label>
+      <label class="field"><span class="grow">Get pages ready in advance</span><input type="checkbox" class="toggle" data-setting-bool="prepareAhead" ${s.prepareAhead ? 'checked' : ''}></label>
     </div>
+    <p class="group-foot">GitHub takes 30–60 seconds to put a new page live. With this on, Simmer publishes a recipe's page quietly when you save it (or first open it), so Cook on HomeView is ready in a second or two. That means every recipe you save or open gets an unlisted page on your GitHub site, not just the ones you cook.</p>
     <p class="group-foot">HomeView's Start Cooking shows one step per screen, so “Add 2 tbsp yogurt” beats “Add the yogurt”. Grouping splits a wall-of-text method into screen-sized steps and joins tiny ones (“Wait 5 minutes. Add the peas.”) so you aren't swiping for every small action. Only the Safari app can hand a recipe to HomeView, so Simmer opens pages there rather than in its own browser sheet.</p>
-
-    <h2 class="section">Send to Simmer shortcut</h2>
-    <div class="form-group">
-      <div class="howto"><span class="n">1</span><span>Build the <b>Send to Simmer</b> shortcut once (step-by-step guide: SHORTCUT.md, in the folder Simmer came in). It appears in Safari's Share sheet.</span></div>
-      <div class="howto"><span class="n">2</span><span>On a recipe page, Share → Send to Simmer. It reads the recipe data, or asks Apple Intelligence on your iPhone when there is none, and copies the result.</span></div>
-      <div class="howto"><span class="n">3</span><span>Open Simmer, tap +, then <b>Paste from Shortcut</b>. Review and save.</span></div>
-      <div class="field" style="display:block"><div class="muted small" style="margin-bottom:4px">This app's address (the shortcut needs it):</div><div class="code">${esc(appURL())}</div></div>
-      <button class="add-line" data-action="copy-app-url">${icon('clip', 18)} Copy address</button>
-      <button class="add-line" data-action="copy-shortcut-js">${icon('clip', 18)} Copy shortcut script</button>
-      <button class="add-line" data-action="copy-shortcut-prompt">${icon('sparkles', 18)} Copy Apple Intelligence instructions</button>
-    </div>
 
     <h2 class="section">On HomeView</h2>
     <div class="form-group">
@@ -924,12 +996,6 @@ function bytesToDataURL(bytes) {
 // ───────────────────────── Actions ─────────────────────────
 
 const actions = {
-  'add-menu': () => menuSheet('Add a recipe', [
-    { action: 'paste-shortcut', icon: 'sparkles', label: 'Paste from Shortcut' },
-    { href: '#/add', icon: 'clip', label: 'Paste a Recipe' },
-    { action: 'write-it', icon: 'pencil', label: 'Write It Myself' },
-    { action: 'sample', icon: 'flask', label: 'Add Sample Recipe' },
-  ]),
   sample: async () => {
     closeSheet();
     const r = sampleRecipe();
@@ -948,6 +1014,14 @@ const actions = {
     render();
   },
   section: (el) => { state.detail.section = el.dataset.section; render(); },
+  servings: (el) => {
+    const d = state.detail, r = byId(d.id), base = baseServings(r?.yieldText);
+    if (!base) return;
+    d.servings = Math.min(99, Math.max(1, (d.servings || base) + +el.dataset.delta));
+    d.addedToList = false;
+    render();
+  },
+  'servings-reset': () => { state.detail.servings = null; state.detail.addedToList = false; render(); },
   check: (el) => {
     const i = +el.dataset.index, c = state.detail.checked;
     c.has(i) ? c.delete(i) : c.add(i);
@@ -955,7 +1029,7 @@ const actions = {
   },
   step: (el) => { const i = +el.dataset.index; state.detail.current = state.detail.current === i ? null : i; render(); },
   'to-list': async (el) => {
-    const r = byId(el.dataset.id);
+    const r = forCooking(byId(el.dataset.id));
     closeSheet();
     for (const line of r.ingredients) await saveShop(newShopItem(line, r.title));
     if (route().name === 'r') state.detail.addedToList = true;
@@ -1074,19 +1148,11 @@ const actions = {
       if (!t) return flash('The clipboard is empty');
       state.addText = t;
       render();
-      if (looksLikePayload(t)) runImport(t); // straight from the shortcut: go to review
+      if (looksLikePayload(t)) runImport(t); // recipe data (e.g. from another Simmer): go to review
     } catch {
       flash('Long-press the box and choose Paste');
       $('#add-text')?.focus();
     }
-  },
-  'paste-shortcut': async () => {
-    closeSheet();
-    let t = '';
-    try { t = await navigator.clipboard.readText(); } catch { /* not allowed: fall back to the paste box */ }
-    if (t && looksLikePayload(t)) { state.addText = t; runImport(t); return; }
-    go('#/add');
-    flash(t ? "The clipboard doesn't hold a recipe from the shortcut" : 'Long-press the box and choose Paste');
   },
   'filter-tag': (el, ev) => { ev.preventDefault(); state.filter = `tag:${el.dataset.tag}`; state.search = ''; go('#/'); },
   'tags-suggest': () => {
@@ -1132,8 +1198,6 @@ const actions = {
     catch (err) { state.claude.keyCheck = { ok: false, text: err.message }; }
     if (route().name === 'settings') render();
   },
-  'copy-shortcut-js': () => copyText(SHORTCUT_JS, 'Script copied'),
-  'copy-shortcut-prompt': () => copyText(SHORTCUT_PROMPT, 'Instructions copied'),
   'clear-add': () => { state.addText = ''; render(); $('#add-text')?.focus(); },
   'run-import': () => runImport(state.addText),
   'step-min': (el) => {
@@ -1171,7 +1235,6 @@ const actions = {
     state.checking = false;
     if (route().name === 'settings') render();
   },
-  'copy-app-url': () => copyText(appURL(), 'Address copied'),
   export: () => exportBackup(),
   'confirm-import': () => sheetHandlers.confirmImport?.(),
   'close-sheet': () => closeSheet(),
@@ -1259,7 +1322,7 @@ async function loadAll() {
   state.shopping = await db.all('shopping');
 }
 
-/** A "Send to Simmer" handoff in the address: #import=<payload> */
+/** Recipe data in the address (#import=<payload>), e.g. a link made by another Simmer. */
 function takeImportFromHash() {
   const h = location.hash;
   if (!h.startsWith('#import=')) return false;

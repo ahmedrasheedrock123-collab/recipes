@@ -32,7 +32,7 @@ export function buildJSONLD(r, imageURL) {
     '@context': 'https://schema.org',
     '@type': 'Recipe',
     name: r.title,
-    image: [imageURL],
+    image: [].concat(imageURL),
     author: { '@type': 'Person', name: 'Simmer recipe box' },
     recipeIngredient: r.ingredients,
     recipeInstructions: r.steps.map((text) => ({ '@type': 'HowToStep', text })),
@@ -64,9 +64,9 @@ function hostOf(url) {
 }
 
 /** Returns { html, hash }. The hash goes in a meta tag so we can tell when Pages serves the new version. */
-export async function renderPage(r, imageURL) {
+export async function renderPage(r, imageURL, { fallbackURL = null } = {}) {
   // "</" inside a <script> would end it early.
-  const json = sortedJSON(buildJSONLD(r, imageURL)).replaceAll('</', '<\\/');
+  const json = sortedJSON(buildJSONLD(r, fallbackURL ? [imageURL, fallbackURL] : imageURL)).replaceAll('</', '<\\/');
 
   const e = escapeHTML;
   const meta = [];
@@ -76,7 +76,9 @@ export async function renderPage(r, imageURL) {
   if (totalMinutes(r) > 0) meta.push(`Total ${formatMinutes(totalMinutes(r))}`);
 
   const body = `<main>
-  <img class="hero" src="${e(imageURL)}" alt="${e(r.title)}">
+  <img class="hero" src="${e(imageURL)}" alt="${e(r.title)}"${fallbackURL
+    // A photo on another site: send no referrer (some sites refuse other sites' pages), and show the artwork if it still fails.
+    ? ` referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${e(fallbackURL.replaceAll("'", '%27'))}'"` : ''}>
   ${r.cuisine ? `<p class="eyebrow">${e(r.cuisine)}</p>` : ''}
   <h1>${e(r.title)}</h1>
   ${r.summary ? `<p class="lede">${e(r.summary)}</p>` : ''}
@@ -102,6 +104,8 @@ ${r.steps.map((s) => `    <li>${e(s)}</li>`).join('\n')}
   <meta name="robots" content="noindex, nofollow">
   <meta name="mise-version" content="${hash}">
   <title>${e(r.title)}</title>
+  <link rel="icon" type="image/png" href="../../app/icons/simmer-192.png">
+  <link rel="apple-touch-icon" href="../../app/icons/simmer-180.png">
   <meta name="description" content="${e(r.summary || r.title)}">
   <script type="application/ld+json">
 ${json}

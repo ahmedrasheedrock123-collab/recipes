@@ -311,7 +311,7 @@ html, body { overflow-x: hidden; }
 /* Tab bar */
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; height: var(--tabbar); padding-bottom: var(--safe-bottom);
-  display: grid; grid-template-columns: repeat(4, 1fr);
+  display: grid; grid-template-columns: repeat(5, 1fr);
   background: rgba(16, 16, 19, 0.82); backdrop-filter: blur(24px) saturate(1.6); -webkit-backdrop-filter: blur(24px) saturate(1.6);
   border-top: 1px solid var(--hairline);
 }
@@ -441,3 +441,19 @@ body.no-tabs .tabbar { display: none; }
 .claude-row .arrow { color: var(--saffron); }
 .note.ai { background: rgba(128, 209, 168, 0.08); border-color: rgba(128, 209, 168, 0.3); }
 .note.ai b { color: var(--basil); }
+
+/* Add, in the middle of the tab bar */
+.tabbar a.tab-add { color: var(--ink); gap: 4px; }
+.tabbar .add-disc { width: 44px; height: 44px; margin-top: -14px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); box-shadow: 0 6px 16px rgba(237, 107, 61, 0.4); border: 3px solid var(--bg); }
+.tabbar a.tab-add:active .add-disc { transform: scale(0.94); }
+.other-ways { margin-bottom: 120px; }
+
+/* Servings − / + */
+.servings { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
+.servings > span:first-child { flex: 1; min-width: 0; }
+.servings b { display: block; font: 650 16px/1.25 var(--rounded); }
+.servings small { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; }
+.stepper.big { display: inline-flex; align-items: center; gap: 0; border-radius: 999px; background: var(--elevated); border: 1px solid var(--hairline); }
+.stepper.big button { width: 40px; height: 38px; font: 600 22px/1 var(--rounded); color: var(--saffron); }
+.stepper.big button:disabled { color: var(--muted); opacity: .5; }
+.stepper.big output { min-width: 28px; text-align: center; font: 400 22px/1 var(--serif); }
