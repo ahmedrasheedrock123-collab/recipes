@@ -4,6 +4,7 @@ import { formatMinutes } from './text-tools.js';
 export const PARSE_SOURCES = {
   schema: { label: "Read from the page's recipe data", icon: 'doc' },
   ai: { label: 'Read on your iPhone by Apple Intelligence', icon: 'sparkles' },
+  claude: { label: 'Read by Claude', icon: 'sparkles' },
   rules: { label: 'Read by simple rules – please check', icon: 'check' },
   manual: { label: 'Written by you', icon: 'pencil' },
 };
@@ -34,6 +35,7 @@ export function emptyDraft() {
     sourceURL: null, imageURL: null, imageData: null,
     imageCredit: null, // { text, url } for a found photo that needs attribution
     tags: [],
+    nutrition: null, // Claude's estimate: { servings, servingNote, items[], basis, at } (core/nutrition.js)
     parsedBy: 'manual',
   };
 }
@@ -59,6 +61,7 @@ export function draftFromRecipe(r) {
     ingredients: [...r.ingredients], steps: [...r.steps],
     sourceURL: r.sourceURL, imageURL: r.imageURL ?? null, imageData: r.imageData,
     imageCredit: r.imageCredit ?? null, tags: [...(r.tags || [])],
+    nutrition: r.nutrition ?? null,
     parsedBy: r.parsedBy,
   };
 }
@@ -80,6 +83,7 @@ export function applyDraft(r, d) {
   r.imageURL = d.imageURL || null;
   r.imageCredit = d.imageCredit || null;
   r.tags = clean(d.tags || []);
+  r.nutrition = d.nutrition || null; // kept even if ingredients changed: the page shows it as out of date
   r.parsedBy = d.parsedBy;
   return r;
 }

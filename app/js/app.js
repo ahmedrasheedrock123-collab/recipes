@@ -14,6 +14,8 @@ import { guessRepoFromLocation, siteBase } from './core/github.js';
 import { smartTags, mergeTags } from './core/tags.js';
 import { findPhotos, photoBlob } from './photos.js';
 import { SHORTCUT_JS, SHORTCUT_PROMPT } from './shortcut-script.js';
+import { importWithClaude, tidyWithClaude, nutritionWithClaude, checkKey, CLAUDE_MODELS } from './claude.js';
+import { perServing, nutritionStale } from './core/nutrition.js';
 
 // ───────────────────────── Settings (localStorage) ─────────────────────────
 
@@ -30,6 +32,8 @@ function loadSettings() {
     token: s.token ?? '',
     quantitiesInSteps: s.quantitiesInSteps ?? true,
     splitSteps: s.splitSteps ?? true,
+    claudeKey: s.claudeKey ?? '',
+    claudeModel: CLAUDE_MODELS[s.claudeModel] ? s.claudeModel : 'best',
     forceSafari: s.forceSafari ?? true,
   };
 }
@@ -51,7 +55,10 @@ const state = {
   launch: null,         // { id, phase, seconds, liveURL, error }
   setupLog: [], setupError: null, checking: false,
   photoFinder: { busy: false, results: null, error: null, picking: null },
+  claude: { busy: false, phase: '', controller: null, keyCheck: null },
+  ai: { id: null, kind: null, controller: null, error: null }, // Claude on a saved recipe: 'tidy' | 'nutrition'
 };
+const hasClaude = () => !!settings.claudeKey.trim();
 
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -162,6 +169,7 @@ function homeView() {
   return `<div class="page">
     <div class="home-head">
       <div>
+        <img class="lockup" src="brand/simmer-lockup-cream.svg" alt="Simmer" width="116" height="35">
         <p class="eyebrow">${greeting()}</p>
         <h1 class="display">What are we<br>cooking tonight?</h1>
         ${n ? `<div class="count">${plural(n, 'recipe')} · ${plural(favs, 'favorite')}</div>` : ''}
@@ -194,7 +202,7 @@ function gridHTML() {
 
 function emptyKitchen() {
   return `<div class="empty">
-    <div class="empty-art">${`<div class="art">${artSVG('Simmer', 360, 360)}</div>`}<div class="badge">${homeViewGlyph(32)}</div></div>
+    <div class="empty-art"><div class="art"><img src="brand/shakshuka.jpg" alt="Eggs poaching in a cast-iron skillet of tomato sauce"></div><div class="badge"><img src="brand/simmer-mark.svg" alt="" width="40" height="40"></div></div>
     <h2>Your recipe box is empty</h2>
     <p>Paste a recipe in any shape, or send one from Safari with the shortcut. Simmer tidies it into steps with quantities, ready for Start Cooking on HomeView.</p>
     <div class="stack">
@@ -213,10 +221,9 @@ function detailView({ id }) {
   if (d.id !== r.id) Object.assign(d, { id: r.id, section: 'ingredients', checked: new Set(), current: null, addedToList: false });
   const busy = isBusy(r);
   const pills = [];
-  if (r.yieldText) pills.push(['people', `Makes ${r.yieldText}`]);
   if (r.prepMinutes > 0) pills.push(['hourglass', `Prep ${formatMinutes(r.prepMinutes)}`]);
   if (r.cookMinutes > 0) pills.push(['flame', `Cook ${formatMinutes(r.cookMinutes)}`]);
-  if (totalMinutes(r) > 0) pills.push(['clock', `Total ${formatMinutes(totalMinutes(r))}`]);
+  const label = [totalMinutes(r) > 0 && formatMinutes(totalMinutes(r)), servesText(r.yieldText), r.cuisine].filter(Boolean);
   const src = PARSE_SOURCES[r.parsedBy] || PARSE_SOURCES.manual;
   let host = '';
   try { host = r.sourceURL ? new URL(r.sourceURL).host : ''; } catch { host = r.sourceURL; }
@@ -231,17 +238,18 @@ function detailView({ id }) {
     <div class="detail-hero">${artwork(r, 720, 800)}</div>
     <div class="detail-body">
       <div>
-        ${r.cuisine ? `<p class="eyebrow">${esc(r.cuisine)}</p>` : ''}
+        ${label.length ? `<p class="eyebrow">${label.map(esc).join(' &nbsp;·&nbsp; ')}</p>` : ''}
         <h1 class="detail-title">${esc(r.title)}</h1>
         ${r.summary ? `<p class="summary">${esc(r.summary)}</p>` : ''}
+        ${nutritionHTML(r)}
         ${pills.length ? `<div class="pills">${pills.map(([ic, t]) => `<span class="pill">${icon(ic, 13, 2.2)}${esc(t)}</span>`).join('')}</div>` : ''}
         ${r.tags?.length ? `<div class="tag-row">${r.tags.map((t) => `<a class="tag-chip" href="#/" data-action="filter-tag" data-tag="${esc(t)}">${esc(t)}</a>`).join('')}</div>` : ''}
       </div>
-      <button class="card hv-card" data-action="homeview" data-id="${r.id}" ${busy ? 'disabled' : ''}>
-        <span class="hv-icon">${homeViewGlyph(30)}</span>
-        <span><b>Cook on HomeView</b><span>${r.publishedURL ? 'Page is live · opens in Safari for Handoff' : 'Publishes a cook-along page and opens it in Safari'}</span></span>
-        <span class="arrow">${icon('arrow', 16, 2.4)}</span>
-      </button>
+      <div>
+        <button class="cook-btn" data-action="homeview" data-id="${r.id}" ${busy ? 'disabled' : ''}>${homeViewGlyph(18)} Cook on HomeView</button>
+        <p class="cook-sub">${r.publishedURL ? 'Page is live · opens in Safari for Handoff' : 'Publishes a cook-along page and opens it in Safari'}</p>
+      </div>
+      ${claudeCardHTML(r)}
       <div class="segment ${d.section === 'steps' ? 'steps' : ''}" role="tablist">
         <button class="${d.section === 'ingredients' ? 'on' : ''}" data-action="section" data-section="ingredients" role="tab">Ingredients<i>${r.ingredients.length}</i></button>
         <button class="${d.section === 'steps' ? 'on' : ''}" data-action="section" data-section="steps" role="tab">Steps<i>${r.steps.length}</i></button>
@@ -265,6 +273,103 @@ function detailView({ id }) {
         ${r.imageCredit?.text ? `<a href="${esc(r.imageCredit.url || '#')}" target="_blank" rel="noopener" class="credit">${icon('photo', 14)} ${esc(r.imageCredit.text)}</a>` : ''}
       </div>
     </div></div>`;
+}
+
+/** "4 servings" → "Serves 4"; "12 cookies" → "Makes 12 cookies". */
+function servesText(y) {
+  const t = String(y || '').trim();
+  if (!t) return '';
+  const m = t.match(/^(?:serves\s*)?(\d+(?:\s*[-–]\s*\d+)?)\s*(?:servings?|people|persons?|portions?)?$/i);
+  return m ? `Serves ${m[1].replace(/\s+/g, '')}` : `Makes ${t}`;
+}
+
+const fmtG = (g) => (g < 10 && g % 1 ? g.toFixed(1) : String(Math.round(g)));
+
+/** Calories and macros for one serving, at the top of the recipe. */
+function nutritionHTML(r) {
+  const n = r.nutrition, ai = state.ai;
+  const working = ai.id === r.id && ai.kind === 'nutrition';
+  if (!n) return ''; // the Claude section below shows the progress
+  const per = perServing(n), stale = nutritionStale(r), open = state.detail.breakdown;
+  const cells = [['Calories', per.calories, 'kcal'], ['Protein', per.protein, 'g'], ['Carbs', per.carbs, 'g'], ['Fat', per.fat, 'g']];
+  const total = (k) => n.items.reduce((t, it) => t + it[k], 0);
+  return `<section class="macros ${stale ? 'stale' : ''}" aria-label="Nutrition per serving">
+    <div class="macro-grid">${cells.map(([name, v, unit]) => `<div class="macro"><b>${fmtG(v)}<small>${unit}</small></b><span>${name}</span></div>`).join('')}</div>
+    <button class="macro-foot" data-action="macro-details" aria-expanded="${open}">
+      <span>Per serving · serves ${n.servings} · estimated by Claude</span><span class="chev ${open ? 'open' : ''}">${icon('down', 14, 2.4)}</span></button>
+    ${stale ? `<div class="macro-stale">${working ? '<span class="spinner"></span> Recalculating…' : `The ingredients changed since this estimate.${hasClaude() ? ` <button class="mini-btn" data-action="ai-nutrition" data-id="${r.id}" ${ai.kind ? 'disabled' : ''}>Recalculate</button>` : ''}`}</div>` : ''}
+    ${open ? `<div class="breakdown">
+      ${n.servingNote ? `<p>${esc(n.servingNote)}</p>` : ''}
+      <table><thead><tr><th>Whole recipe</th><th>kcal</th><th>P</th><th>C</th><th>F</th></tr></thead><tbody>
+      ${n.items.map((it) => `<tr><td>${esc(it.ingredient)}${it.grams ? ` <i>${Math.round(it.grams)} g</i>` : ''}</td><td>${Math.round(it.calories)}</td><td>${fmtG(it.protein)}</td><td>${fmtG(it.carbs)}</td><td>${fmtG(it.fat)}</td></tr>`).join('')}
+      <tr class="sum"><td>Total ÷ ${n.servings}</td><td>${Math.round(total('calories'))}</td><td>${fmtG(total('protein'))}</td><td>${fmtG(total('carbs'))}</td><td>${fmtG(total('fat'))}</td></tr>
+      </tbody></table>
+      <p>Estimated from standard food values for these amounts, so treat it as a guide, not a label.</p>
+    </div>` : ''}
+  </section>`;
+}
+
+const AI_TASKS = {
+  tidy: { icon: 'wand', title: 'Tidy up & break down', sub: 'Fixes the formatting and splits the method into swipe-sized steps with quantities. You check it before anything is saved.', busy: 'Claude is tidying this recipe…' },
+  nutrition: { icon: 'flame', title: 'Calories & macros per serving', sub: 'Calories, protein, carbs and fat for one serving, worked out ingredient by ingredient.', busy: 'Claude is working out the nutrition…' },
+};
+
+/** The Claude section on a recipe: tidy it up, or work out the nutrition. */
+function claudeCardHTML(r) {
+  const head = `<div class="claude-head">${icon('sparkles', 16)} <b>Claude</b></div>`;
+  if (!hasClaude()) {
+    return `<div class="card claude-card">${head}<p class="muted small" style="margin:0">Add your Claude API key in <a href="#/settings">Settings</a> to tidy up recipes and see calories and macros per serving.</p></div>`;
+  }
+  const ai = state.ai;
+  const row = (kind) => {
+    const t = AI_TASKS[kind];
+    const title = kind === 'nutrition' && r.nutrition ? 'Recalculate calories & macros' : t.title;
+    if (ai.id === r.id && ai.kind === kind) {
+      return `<div class="claude-row busy"><span class="spinner"></span><span><b>${t.busy}</b><small>Usually 10–40 seconds.</small></span><button class="mini-btn" data-action="ai-stop">Stop</button></div>`;
+    }
+    return `<button class="claude-row" data-action="ai-${kind}" data-id="${r.id}" ${ai.kind ? 'disabled' : ''}>
+      <span class="claude-ic">${icon(t.icon, 18)}</span><span><b>${title}</b><small>${t.sub}</small></span><span class="arrow">${icon('arrow', 14, 2.4)}</span></button>`;
+  };
+  const err = ai.error?.id === r.id ? `<div class="note warn" style="margin:4px 0 0"><b>Couldn't do that</b>${esc(ai.error.message)}${ai.error.kind === 'key' ? ' <a href="#/settings" style="color:var(--saffron)">Open Settings</a>' : ''}</div>` : '';
+  return `<div class="card claude-card">${head}${row('tidy')}${row('nutrition')}${err}</div>`;
+}
+
+/** Runs one Claude task on a saved recipe. Tidy opens the editor to review; nutrition saves straight away. */
+async function runRecipeAI(r, kind) {
+  if (!r || state.ai.kind) return;
+  const ai = state.ai = { id: r.id, kind, controller: new AbortController(), error: null };
+  const here = () => route().name === 'r' && route().id === r.id;
+  const idle = (error = null) => { state.ai = { id: null, kind: null, controller: null, error }; };
+  render();
+  const opts = { apiKey: settings.claudeKey.trim(), model: settings.claudeModel, recipe: r, signal: ai.controller.signal };
+  try {
+    if (kind === 'nutrition') {
+      const n = await nutritionWithClaude(opts);
+      if (ai.controller.signal.aborted) { idle(); if (here()) render(); return; }
+      const rec = byId(r.id);
+      if (rec) { rec.nutrition = n; await saveRecipe(rec); }
+      idle(); state.detail.breakdown = false;
+      if (here()) { render(); flash('Nutrition added'); }
+      return;
+    }
+    const payload = await tidyWithClaude(opts);
+    idle();
+    if (ai.controller.signal.aborted || !here()) { if (here()) render(); return; }
+    const old = draftFromRecipe(byId(r.id) || r);
+    const d = importPayload(payload, settings);
+    // Claude only saw the text: keep the photo and link, and anything it left blank.
+    Object.assign(d, { sourceURL: old.sourceURL, imageURL: old.imageURL, imageData: old.imageData, imageCredit: old.imageCredit });
+    for (const k of ['summary', 'yieldText', 'cuisine', 'prepMinutes', 'cookMinutes']) if (!d[k]) d[k] = old[k];
+    d.tags = mergeTags(old.tags, d.tags).slice(0, 6);
+    d.nutrition ||= old.nutrition;
+    state.edit = { mode: 'existing', id: r.id, draft: d, noteTitle: 'Tidied by Claude', note: 'Check the ingredients and steps, then tap Save. Nothing changes until you do; Cancel keeps the recipe as it was.' };
+    state.photoFinder = { busy: false, results: null, error: null, picking: null };
+    go(`#/edit/${encodeURIComponent(r.id)}`);
+  } catch (err) {
+    const stopped = err.kind === 'aborted' || ai.controller.signal.aborted;
+    idle(stopped ? null : { id: r.id, kind: err.kind, message: err.message });
+    if (here()) { render(); if (!stopped) flash("Claude couldn't do that: details in the Claude section"); }
+  }
 }
 
 function onScroll() {
@@ -375,38 +480,83 @@ function openSetupSheet() {
 function addView() {
   const t = state.addText;
   const kind = !t.trim() ? '' : looksLikePayload(t) ? 'From shortcut' : linkIn(t) && t.trim().length < 400 ? 'Link' : 'Text';
+  const ai = hasClaude(), busy = state.claude.busy;
   return `<div class="page">
     <div class="topbar"><div class="side"><a class="link-btn" href="#/">Cancel</a></div><div class="title">Add Recipe</div><div class="side right"><button class="link-btn" data-action="write-it">Write It</button></div></div>
-    <h1 class="display" style="font-size:24px;margin:12px 0 16px">Paste the recipe itself — however it's written.</h1>
-    <textarea id="add-text" class="paste-box" placeholder="Grandma's dal&#10;2 cups red lentils&#10;1 onion, chopped&#10;…&#10;Fry the onion for 8 minutes…">${esc(t)}</textarea>
+    <h1 class="display" style="font-size:24px;margin:12px 0 16px">${ai ? 'Paste a recipe link, or the recipe itself.' : "Paste the recipe itself — however it's written."}</h1>
+    <textarea id="add-text" class="paste-box" ${busy ? 'disabled' : ''} placeholder="Grandma's dal&#10;2 cups red lentils&#10;1 onion, chopped&#10;…&#10;Fry the onion for 8 minutes…">${esc(t)}</textarea>
     <div class="row-actions">
       <button class="btn-quiet" data-action="paste">${icon('clip', 18)} Paste</button>
       ${t ? `<button class="btn-quiet" data-action="clear-add">${icon('x', 16)} Clear</button>` : ''}
       <span class="spacer"></span>
       ${kind ? `<span class="pill">${icon(kind === 'Link' ? 'link' : kind === 'Text' ? 'text' : 'sparkles', 13, 2.2)}${kind}</span>` : ''}
     </div>
-    <div id="add-msg"></div>
-    <div class="card tips">
-      <div>${icon('share', 18)}<span><b style="color:var(--ink)">From a website:</b> in Safari tap Share → <i>Send to Simmer</i>. The shortcut reads the recipe (with Apple Intelligence when the page has no recipe data), copies it, and you tap Paste here.</span></div>
+    <div id="add-msg">${busy ? claudeProgressHTML() : ''}</div>
+    <div class="card tips">${ai ? `
+      <div>${icon('sparkles', 18)}<span><b style="color:var(--ink)">Claude is on.</b> Paste a link from any recipe site, or text from anywhere (notes, captions, a message). Claude reads it and fills in the steps with quantities, times, tags and a photo.</span></div>` : `
+      <div>${icon('share', 18)}<span><b style="color:var(--ink)">From a website:</b> in Safari tap Share → <i>Send to Simmer</i>. The shortcut reads the recipe, copies it, and you tap Paste here.</span></div>
       <div>${icon('quote', 18)}<span><b style="color:var(--ink)">Text:</b> notes, captions or a typed recipe. Headings like “Ingredients” and “Method” help. Simple rules read it here, so check the result.</span></div>
+      <div>${icon('sparkles', 18)}<span><b style="color:var(--ink)">Want to just paste a link?</b> Add a Claude key in <a href="#/settings" style="color:var(--saffron)">Settings</a>.</span></div>`}
       <div>${icon('seal', 18)}<span>You review everything before it's saved.</span></div>
     </div>
     </div>
-    <div class="bottom-bar"><button class="btn-accent" data-action="run-import" ${t.trim() ? '' : 'disabled'}>${icon('wand', 18)} Import Recipe</button></div>`;
+    <div class="bottom-bar"><button class="btn-accent" data-action="run-import" ${t.trim() && !busy ? '' : 'disabled'}>${icon(ai ? 'sparkles' : 'wand', 18)} ${ai ? 'Import with Claude' : 'Import Recipe'}</button></div>`;
+}
+
+const CLAUDE_PHASES = {
+  fetching: ['Claude is opening the page…', 'Usually 15–40 seconds.'],
+  reading: ['Claude is reading the recipe…', 'Usually 10–30 seconds.'],
+  done: ['Almost there…', ''],
+};
+function claudeProgressHTML() {
+  const [head, sub] = CLAUDE_PHASES[state.claude.phase] || CLAUDE_PHASES.reading;
+  return `<div class="card claude-progress"><span class="spinner"></span><span><b>${head}</b>${sub ? `<small>${sub}</small>` : ''}</span>
+    <button class="mini-btn" data-action="claude-cancel">Stop</button></div>`;
+}
+
+async function runWithClaude({ url = '', text = '' }) {
+  const c = state.claude;
+  c.busy = true; c.phase = url ? 'fetching' : 'reading'; c.controller = new AbortController();
+  render();
+  const paint = () => { const m = $('#add-msg'); if (m && c.busy) m.innerHTML = claudeProgressHTML(); };
+  try {
+    const payload = await importWithClaude({
+      apiKey: settings.claudeKey.trim(), model: settings.claudeModel, url, text,
+      signal: c.controller.signal, onPhase: (p) => { c.phase = p; paint(); },
+    });
+    c.busy = false;
+    if (c.controller.signal.aborted) { if (route().name === 'add') render(); return; } // they tapped Stop
+    if (route().name !== 'add') return; // they left the screen
+    startReview(importPayload(payload, settings));
+  } catch (err) {
+    c.busy = false;
+    if (route().name !== 'add') return;
+    render();
+    if (err.kind === 'aborted') return;
+    // Text can still be read by the simple rules; a link can't.
+    const fallback = text ? importText(text, settings) : null;
+    if (fallback && (fallback.ingredients.length || fallback.steps.length)) {
+      startReview(fallback, { note: `${err.message} Simmer read it with its simple rules instead, so check it carefully.` });
+      return;
+    }
+    $('#add-msg').innerHTML = `<div class="note warn" style="margin-bottom:14px"><b>Couldn't import that</b>${esc(err.message)}${err.kind === 'key' ? ' <a href="#/settings" style="color:var(--saffron)">Open Settings</a>' : ''}</div>`;
+  }
 }
 
 function runImport(text) {
   const msg = $('#add-msg');
   const t = text.trim();
-  if (!t) return;
+  if (!t || state.claude.busy) return;
   try {
     if (looksLikePayload(t)) {
       startReview(importPayload(t, settings), { fromPayload: true });
       return;
     }
     const link = linkIn(t);
-    if (link && t.length < 400 && t.replace(link, '').trim().length < 40) {
-      msg.innerHTML = `<div class="note warn" style="margin-bottom:14px"><b>Links can't be read inside the app</b>Web pages don't let other sites read them. Open the link in Safari and use Share → <i>Send to Simmer</i>, or copy the recipe text from the page and paste it here.</div>`;
+    const linkOnly = link && t.length < 400 && t.replace(link, '').trim().length < 40;
+    if (hasClaude()) { runWithClaude(linkOnly ? { url: link } : { text: t }); return; }
+    if (linkOnly) {
+      msg.innerHTML = `<div class="note warn" style="margin-bottom:14px"><b>Links can't be read inside the app</b>Web pages don't let other sites read them. Add a Claude key in <a href="#/settings" style="color:var(--saffron)">Settings</a> and links just work. Or open the link in Safari and use Share → <i>Send to Simmer</i>, or copy the recipe text from the page and paste it here.</div>`;
       return;
     }
     const d = importText(t, settings);
@@ -423,6 +573,17 @@ function startReview(draft, extra = {}) {
   go('#/review');
   // A recipe that came without a photo: start looking straight away (only its title is sent).
   if (!draft.imageData && !draft.imageURL && draft.title.trim()) searchPhotos();
+  // A photo link that won't load (some sites block it): drop it and look for one instead.
+  else if (draft.imageURL && !draft.imageData) {
+    const probe = new Image();
+    probe.onerror = () => {
+      if (state.edit?.draft !== draft) return;
+      syncLinesFromDOM();
+      draft.imageURL = null;
+      if (draft.title.trim()) searchPhotos(); else if (route().name === 'review') render();
+    };
+    probe.src = draft.imageURL;
+  }
 }
 
 // ───────────────────────── Edit / review ─────────────────────────
@@ -456,6 +617,7 @@ function editView({ name, id }) {
       <div class="title">${e.mode === 'new' ? 'Review Recipe' : 'Edit Recipe'}</div>
       <div class="side right"><button class="link-btn" data-action="save-edit" id="save-btn" ${d.title.trim() ? '' : 'disabled'}>Save</button></div>
     </div>
+    ${e.note ? `<div class="note ${e.noteTitle ? 'ai' : 'warn'}" style="margin-top:10px"><b>${esc(e.noteTitle || 'Check this one')}</b>${esc(e.note)}</div>` : ''}
     ${inSafari ? `<div class="note warn" style="margin-top:10px"><b>This opened in Safari, not in Simmer</b>Recipes saved here stay in Safari. The shortcut also copied the recipe: open Simmer from your Home Screen, tap +, then Paste.</div>` : ''}
     <div class="edit-hero" id="edit-hero">${artwork({ title: d.title, imageData: d.imageData, imageURL: d.imageURL }, 720, 380)}
       <div class="bar"><span class="glass">${icon(src.icon, 13)} ${esc(src.label)}</span>
@@ -625,6 +787,16 @@ function settingsView() {
       ${state.setupLog.length || state.setupError ? `<div class="log">${state.setupLog.map((l) => `<div>${esc(l)}</div>`).join('')}${state.setupError ? `<div class="err">${esc(state.setupError)}</div>` : ''}</div>` : ''}
     </div>
     <p class="group-foot">HomeView loads the recipe page itself, so it must be at a public HTTPS address. Simmer uses the same GitHub Pages repo this app lives in. Make a fine-grained token for only that repo with <b>Contents</b> and <b>Pages</b>: read &amp; write. The token stays on this iPhone, in this app. Pages go to ${esc(base)}r/&lt;random&gt;/ – unlisted and no-index, but anyone with the link (or browsing the public repo) can read them.</p>
+
+    <h2 class="section">Claude</h2>
+    <div class="form-group">
+      ${fieldIn('claudeKey', 'API key', 'sk-ant-…', 'password')}
+      <div class="field"><label>Model</label><span class="seg-mini">${Object.entries(CLAUDE_MODELS).map(([k, m]) => `<button class="${s.claudeModel === k ? 'on' : ''}" data-action="claude-model" data-model="${k}">${m.label}</button>`).join('')}</span></div>
+      <div class="field"><span class="muted small">${esc(CLAUDE_MODELS[s.claudeModel].note)}</span></div>
+      <button class="add-line" data-action="claude-check" ${hasClaude() && state.claude.keyCheck !== 'checking' ? '' : 'disabled'}>${state.claude.keyCheck === 'checking' ? '<span class="spinner" style="width:18px;height:18px;border-width:2px"></span> Checking…' : `${icon('check', 18)} Check Key`}</button>
+      ${state.claude.keyCheck && state.claude.keyCheck !== 'checking' ? `<div class="log">${state.claude.keyCheck.ok ? `<div>✓ Key works · ${esc(state.claude.keyCheck.text)}</div>` : `<div class="err">${esc(state.claude.keyCheck.text)}</div>`}</div>` : ''}
+    </div>
+    <p class="group-foot">With a key, you can paste a recipe link (or any text) and Claude reads it, fills in steps with quantities, times, tags and a photo, and works out calories and macros per serving. On any recipe, the Claude section can tidy it up or recalculate the nutrition. Get a key at <b>console.anthropic.com</b> → API Keys (add some credit under Billing; you pay per use) and set a monthly limit there. The key stays in this app on this device and isn't in backups. Only the link or text you paste, or the recipe you ask Claude about, is sent to Anthropic.</p>
 
     <h2 class="section">Cooking</h2>
     <div class="form-group">
@@ -948,6 +1120,18 @@ const actions = {
     f.picking = null;
     render();
   },
+  'claude-cancel': () => state.claude.controller?.abort(),
+  'ai-tidy': (el) => runRecipeAI(byId(el.dataset.id), 'tidy'),
+  'ai-nutrition': (el) => runRecipeAI(byId(el.dataset.id), 'nutrition'),
+  'ai-stop': () => state.ai.controller?.abort(),
+  'macro-details': () => { state.detail.breakdown = !state.detail.breakdown; render(); },
+  'claude-model': (el) => { settings.claudeModel = el.dataset.model; saveSettings(); render(); },
+  'claude-check': async () => {
+    state.claude.keyCheck = 'checking'; render();
+    try { state.claude.keyCheck = { ok: true, text: await checkKey(settings.claudeKey.trim(), settings.claudeModel) }; }
+    catch (err) { state.claude.keyCheck = { ok: false, text: err.message }; }
+    if (route().name === 'settings') render();
+  },
   'copy-shortcut-js': () => copyText(SHORTCUT_JS, 'Script copied'),
   'copy-shortcut-prompt': () => copyText(SHORTCUT_PROMPT, 'Instructions copied'),
   'clear-add': () => { state.addText = ''; render(); $('#add-text')?.focus(); },
@@ -1025,6 +1209,11 @@ document.addEventListener('input', (ev) => {
   } else if (t.dataset.setting) {
     settings[t.dataset.setting] = t.value.trim();
     saveSettings();
+    if (t.dataset.setting === 'claudeKey') {
+      state.claude.keyCheck = null;
+      const b = $('[data-action="claude-check"]');
+      if (b) b.disabled = !hasClaude();
+    }
     const btn = $('[data-action="connect"]');
     if (btn) btn.disabled = state.checking || !isConfigured(settings);
   }

@@ -3,6 +3,7 @@
 // one top-level schema.org Recipe in JSON-LD inside <head>, in the server-delivered HTML.
 import { isoFromMinutes, formatMinutes } from './text-tools.js';
 import { totalMinutes } from './recipe.js';
+import { perServing, nutritionStale } from './nutrition.js';
 
 export async function shortHash(data) {
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
@@ -44,6 +45,17 @@ export function buildJSONLD(r, imageURL) {
   if (totalMinutes(r) > 0) ld.totalTime = isoFromMinutes(totalMinutes(r));
   if (r.sourceURL) ld.isBasedOn = r.sourceURL;
   if (r.tags?.length) ld.keywords = r.tags.join(', ');
+  const per = r.nutrition && !nutritionStale(r) ? perServing(r.nutrition) : null;
+  if (per) {
+    ld.nutrition = {
+      '@type': 'NutritionInformation',
+      servingSize: r.nutrition.servingNote || `1 of ${r.nutrition.servings} servings`,
+      calories: `${per.calories} calories`,
+      proteinContent: `${per.protein} g`,
+      carbohydrateContent: `${per.carbs} g`,
+      fatContent: `${per.fat} g`,
+    };
+  }
   return ld;
 }
 

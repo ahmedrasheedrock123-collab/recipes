@@ -11,6 +11,7 @@ import { inlineQuantities } from './step-enricher.js';
 import { emptyDraft } from './recipe.js';
 import { splitForHomeView } from './steps.js';
 import { smartTags, mergeTags } from './tags.js';
+import { makeNutrition } from './nutrition.js';
 import { htmlToText, minutesIn, minutesISO, stripTags, splitLines, trimWS } from './text-tools.js';
 
 /** Turns the text after "#import=" (or a pasted payload) into a JS value. Throws if it isn't one. */
@@ -150,8 +151,11 @@ export function draftFromPayload(p) {
     if (typeof p.image === 'string' && /^https?:/i.test(p.image)) d.imageURL = p.image;
     d.tags = asList(p.tags ?? p.keywords).flatMap((t) => String(t).split(','));
     const source = String(p.source ?? p.parsedBy ?? 'ai');
-    d.parsedBy = ['ai', 'schema', 'rules', 'manual'].includes(source) ? source : 'ai';
-    return { draft: d, enrich: d.parsedBy !== 'ai' };
+    d.parsedBy = ['ai', 'claude', 'schema', 'rules', 'manual'].includes(source) ? source : 'ai';
+    // Claude's estimate rides along; stamped with these (cleaned) ingredient lines.
+    if (Array.isArray(p.nutrition?.items)) d.nutrition = makeNutrition(p.nutrition, d, { by: p.nutrition.by || d.parsedBy });
+    // Apple Intelligence and Claude already put quantities into the steps.
+    return { draft: d, enrich: !['ai', 'claude'].includes(d.parsedBy) };
   }
   // { text, url }
   if (typeof p.text === 'string' && p.text.trim()) {

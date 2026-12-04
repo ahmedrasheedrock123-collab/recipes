@@ -7,6 +7,17 @@ cook along with you (Start Cooking, one step per screen, tap-to-start timers).
 
 It does the same jobs as the Simmer iPhone app, written as a web page:
 
+- **Import with Claude** (optional): paste a recipe **link** from any site, or text from
+  anywhere, and Claude reads it for you. You get the title, description, times, ingredients,
+  steps with quantities sized for HomeView, tags and the photo. It needs your own Claude API
+  key; see step 8.
+- **Calories and macros per serving**, worked out by Claude and shown at the top of each
+  recipe: calories, protein, carbs and fat. Claude estimates every ingredient; Simmer adds
+  them up and divides by the servings. Tap the line under the numbers to see the breakdown.
+  If you change the ingredients, the numbers are marked out of date until you recalculate.
+- **Tidy up & break down** (Claude section on every recipe): Claude fixes the formatting and
+  rewrites the method as clear, swipe-sized steps with quantities. You see it on the edit
+  screen first; nothing changes until you tap Save.
 - **Add recipes** by pasting text in any shape, or from Safari with the *Send to Simmer*
   shortcut. Simmer tidies them into ingredients and steps, puts quantities into the steps
   ("Fry 1 chopped onion", not "Fry the onion") and sizes the steps for HomeView. A whole
@@ -25,6 +36,8 @@ Everything you add stays on your iPhone. The only time anything leaves it is:
 
 - **Cook on HomeView:** the recipe is published as a page on your own GitHub site.
 - **Finding a photo:** only the recipe's title is sent to Openverse.
+- **Claude:** the link or text you paste, or the recipe you ask Claude to tidy or work out
+  nutrition for, is sent to Anthropic.
 
 ---
 
@@ -107,7 +120,32 @@ Simmer publishes a recipe's page into the same repository, under `r/`. It needs 
 For Handoff, both devices need the same Apple Account, Wi-Fi and Bluetooth on, and Handoff on
 (iPhone: Settings → General → AirPlay & Continuity).
 
-### 8. Add the "Send to Simmer" shortcut (optional, recommended)
+### 8. Turn on Claude (optional, the easiest way to add recipes)
+
+With this on, you paste a recipe link (or any text) into **+ → Paste a Recipe** and tap
+**Import with Claude**. No shortcut needed.
+
+1. Go to **[console.anthropic.com](https://console.anthropic.com)** and sign up or sign in. This is
+   separate from a Claude.ai subscription.
+2. **Billing**: add a little credit (e.g. $5). You pay per recipe:
+   - **Best** (Claude Opus 5.5): about 5–15¢
+   - **Cheaper** (Claude Haiku 5.5): under 1¢
+3. **Limits**: set a monthly spend limit, so the key can never cost more than you choose.
+4. **API Keys** → **Create Key**, name it `Simmer`, and copy it (it starts with `sk-ant-`).
+5. In Simmer: **Settings → Claude**, paste it into **API key**, tap **Check Key**. You should see
+   *✓ Key works*.
+
+The same key turns on the **Claude** section on each recipe (Tidy up & break down; Calories &
+macros per serving). Each of those costs about the same as an import, or less.
+The nutrition figures are estimates from standard food values, so treat them as a guide.
+
+The key is stored only in this app on this iPhone (not in backups, not on GitHub). To stop it
+working, delete it in the console under API Keys.
+
+If Claude can't open a page (a few sites block it), copy the recipe text from the page and paste
+that instead. If Claude is unavailable, pasted text is still read by Simmer's simple rules.
+
+### 9. Add the "Send to Simmer" shortcut (optional)
 
 It lets you send a recipe from any web page in Safari. Build it once by following
 **[SHORTCUT.md](SHORTCUT.md)**. Simmer's Settings has buttons that copy the two pieces of text it
@@ -119,9 +157,11 @@ needs, so you don't have to type them.
 
 | To… | Do this |
 |---|---|
-| Add a recipe from a website | Safari → **Share** → **Send to Simmer**, then in Simmer: **+** → **Paste from Shortcut** |
+| Add a recipe from a website | With Claude on: copy the page's link → **+** → **Paste a Recipe** → paste → **Import with Claude**. Without Claude: Safari → **Share** → **Send to Simmer**, then **+** → **Paste from Shortcut** |
 | Add a recipe you have as text | **+** → **Paste a Recipe**, paste, **Import Recipe**. Headings like "Ingredients" and "Method" help. |
 | Type one in | **+** → **Write It Myself** |
+| See calories and macros | Recipe → **Claude** → **Calories & macros per serving**. Imports with Claude include them already. |
+| Clean up a messy recipe | Recipe → **Claude** → **Tidy up & break down**, check it, **Save** |
 | Fix tags | Edit → **Tags** (comma-separated), or **Suggest** |
 | Re-size steps for HomeView | Edit → **Regroup Steps for HomeView** |
 | Find a photo | Edit or review screen → **Find one**, tap a photo |
@@ -199,15 +239,20 @@ No build step and no dependencies: plain HTML, CSS and JavaScript modules.
 web/
   app/                    the web app (this folder goes in the repo as app/)
     index.html, styles.css, manifest.webmanifest, sw.js, icons/
+    brand/                the "Night Kitchen" brand kit: lockup, steam mark, icon, tokens, sample photo
     js/app.js             screens, navigation, actions
     js/db.js              IndexedDB (recipes, shopping)
     js/art.js             generated artwork and the HomeView glyph
     js/photos.js          Openverse photo suggestions
     js/shortcut-script.js the shortcut's JavaScript and Apple Intelligence instructions
+    js/claude.js          Import with Claude: loads the SDK, plain-language errors
+    vendor/anthropic-sdk.js  the official Anthropic TypeScript SDK (v1.17.0), bundled with esbuild
     js/core/              logic with no DOM: ported from the Swift app
       heuristic-parser.js, ingredient-line.js, step-enricher.js, jsonld.js, text-tools.js,
       page-renderer.js, github.js, launcher.js, recipe.js,
       importer.js         every import path, and the finishing pass (quantities → steps → tags)
+      claude-import.js    the Claude requests: import (web fetch), tidy-up, nutrition; structured JSON
+      nutrition.js        per-serving totals from Claude's per-ingredient estimate; out-of-date check
       steps.js            step grouping for HomeView
       tags.js             smart tags
   tests/                  node:test unit tests
@@ -225,5 +270,5 @@ Serve it locally and open `http://localhost:8000/app/`:
 cd web && python3 -m http.server 8000
 ```
 
-Publishing can't be tried locally without a real token and repository. The tests use a fake
-GitHub to check every request Simmer would send.
+Publishing and Claude can't be tried locally without a real token / API key. The tests use a
+fake GitHub and a fake Claude API to check every request Simmer would send.
