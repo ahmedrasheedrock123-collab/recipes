@@ -13,6 +13,7 @@ import { publishRecipe, unpublishRecipe, isConfigured, publisherFor } from './co
 import { guessRepoFromLocation, siteBase } from './core/github.js';
 import { smartTags, mergeTags } from './core/tags.js';
 import { findPhotos, photoBlob } from './photos.js';
+import { addVideoPhoto } from './core/video-photo.js';
 import { scaleIngredient, scaleStep, baseServings, scaledRecipe } from './core/scale.js';
 import { importWithClaude, tidyWithClaude, nutritionWithClaude, checkKey, CLAUDE_MODELS } from './claude.js';
 import { perServing, nutritionStale } from './core/nutrition.js';
@@ -112,7 +113,7 @@ function render() {
 
 function artwork(r, w = 400, h = 400) {
   const title = r.title || 'New';
-  const img = r.imageData || r.imageURL;
+  const img = r.imageData || (r.imageURL || '').replace(/^http:\/\//i, 'https://');
   // The generated plate sits underneath, so a broken photo link still looks finished.
   return `<div class="art">${artSVG(title, w, h)}${img ? `<img src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>`;
 }
@@ -427,7 +428,8 @@ async function heroFor(r) {
     // 1. Straight from the site (works when the site allows it).
     // 2. Through wsrv.nl, a free public image service that fetches the photo and lets web apps
     //    read it. Only the photo's address is sent.
-    const tries = [r.imageURL, `https://wsrv.nl/?url=${encodeURIComponent(r.imageURL)}&w=1600&h=1600&fit=inside&we&output=jpg&q=82`];
+    const src = r.imageURL.replace(/^http:\/\//i, 'https://');
+    const tries = [src, `https://wsrv.nl/?url=${encodeURIComponent(src)}&w=1600&h=1600&fit=inside&we&output=jpg&q=82`];
     for (const url of tries) {
       try {
         const resp = await fetch(url, { mode: 'cors' });
@@ -436,7 +438,7 @@ async function heroFor(r) {
     }
   }
   // 3. Link to it from the page, with the artwork as a stand-in.
-  return { bytes: await artJPEG(r.title || 'Recipe'), photoURL: r.imageURL || null };
+  return { bytes: await artJPEG(r.title || 'Recipe'), photoURL: r.imageURL ? r.imageURL.replace(/^http:\/\//i, 'https://') : null };
 }
 
 /** The recipe as it's being cooked: at the servings chosen on its page. */
@@ -589,6 +591,7 @@ function addView() {
 const CLAUDE_PHASES = {
   fetching: ['Claude is opening the page…', 'Usually 15–40 seconds.'],
   reading: ['Claude is reading the recipe…', 'Usually 10–30 seconds.'],
+  opening: ['Opening the page another way…', 'Claude couldn’t open it directly, so Simmer is fetching it.'],
   done: ['Almost there…', ''],
 };
 function claudeProgressHTML() {
@@ -610,7 +613,9 @@ async function runWithClaude({ url = '', text = '' }) {
     c.busy = false;
     if (c.controller.signal.aborted) { if (route().name === 'add') render(); return; } // they tapped Stop
     if (route().name !== 'add') return; // they left the screen
-    startReview(importPayload(payload, settings));
+    const draft = await addVideoPhoto(importPayload(payload, settings), text || url);
+    if (route().name !== 'add') return;
+    startReview(draft);
   } catch (err) {
     c.busy = false;
     if (route().name !== 'add') return;
@@ -619,6 +624,8 @@ async function runWithClaude({ url = '', text = '' }) {
     // Text can still be read by the simple rules; a link can't.
     const fallback = text ? importText(text, settings) : null;
     if (fallback && (fallback.ingredients.length || fallback.steps.length)) {
+      await addVideoPhoto(fallback, text);
+      if (route().name !== 'add') return;
       startReview(fallback, { note: `${err.message} Simmer read it with its simple rules instead, so check it carefully.` });
       return;
     }
@@ -644,7 +651,7 @@ function runImport(text) {
     }
     const d = importText(t, settings);
     if (!d.ingredients.length && !d.steps.length && !d.title) throw new Error("Couldn't find a recipe in that text.");
-    startReview(d);
+    addVideoPhoto(d, t).then(() => { if (route().name === 'add') startReview(d); });
   } catch (err) {
     msg.innerHTML = `<div class="note warn" style="margin-bottom:14px"><b>Couldn't import that</b>${esc(err.message)}</div>`;
   }

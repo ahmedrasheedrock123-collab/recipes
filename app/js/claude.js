@@ -6,6 +6,7 @@
 // refuses to run in a browser unless told otherwise, because a key in a web page can be read by
 // anyone using that page. That is the point here: it's the user's own key, on their own phone.
 import { claudeImport, claudeNutrition, recipeAsText, ClaudeImportError, CLAUDE_MODELS } from './core/claude-import.js';
+import { readPage } from './core/page-reader.js';
 
 let sdkPromise = null;
 const loadSDK = () => (sdkPromise ||= import('../vendor/anthropic-sdk.js'));
@@ -45,7 +46,7 @@ async function withClaude(apiKey, fn) {
 }
 
 export const importWithClaude = ({ apiKey, model, url, text, signal, onPhase }) =>
-  withClaude(apiKey, (c) => claudeImport({ client: c, url, text, model, signal, onPhase }));
+  withClaude(apiKey, (c) => claudeImport({ client: c, url, text, model, signal, onPhase, readPage: (u, sig) => readPage(u, { signal: sig }) }));
 
 /** A saved recipe, tidied and broken into swipe-sized steps. Returns an import payload. */
 export const tidyWithClaude = ({ apiKey, model, recipe, signal }) =>
