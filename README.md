@@ -44,6 +44,10 @@ Everything you add stays on your iPhone. The only time anything leaves it is:
   the photo's web address is sent.
 - **Claude:** the link or text you paste, or the recipe you ask Claude to tidy or work out
   nutrition for, is sent to Anthropic.
+- **A link Claude can't open:** some sites are off-limits to Claude's own web reader (for
+  example BBC Good Food). Then Simmer opens the page itself through
+  [Jina Reader](https://jina.ai/reader) (r.jina.ai), a free public service, and gives Claude the
+  recipe as text. Only the recipe's link is sent to Jina.
 
 ---
 
@@ -263,6 +267,8 @@ web/
       page-renderer.js, github.js, launcher.js, recipe.js,
       importer.js         every import path, and the finishing pass (quantities → steps → tags)
       claude-import.js    the Claude requests: import (web fetch), tidy-up, nutrition; structured JSON
+      page-reader.js      opens a page Claude can't (via r.jina.ai): its recipe data as text, its photo
+      video-photo.js      a recipe from a YouTube video gets the video's thumbnail as its photo
       nutrition.js        per-serving totals from Claude's per-ingredient estimate; out-of-date check
       steps.js            step grouping for HomeView
       tags.js             smart tags
