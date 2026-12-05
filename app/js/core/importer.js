@@ -173,6 +173,8 @@ export function draftFromPayload(p) {
  * steps sized for HomeView's one-step-per-swipe view, then smart tags.
  */
 export function finishDraft(d, { enrich = true, quantitiesInSteps = true, splitSteps = false } = {}) {
+  // An http:// photo is blocked inside an https app and page; the https:// address nearly always works.
+  if (typeof d.imageURL === 'string') d.imageURL = d.imageURL.replace(/^http:\/\//i, 'https://');
   if (enrich && quantitiesInSteps) d.steps = inlineQuantities(d.steps, d.ingredients);
   if (splitSteps) d.steps = splitForHomeView(d.steps);
   d.tags = mergeTags(d.tags || [], smartTags(d)).slice(0, 6);

@@ -3,9 +3,13 @@
 // around what a web app can't do (read other sites). The reply is JSON in a fixed shape
 // (structured outputs), which importer.js turns into a draft like any other import.
 //
-// The client is passed in (the Anthropic SDK in the app, a fake in tests), so this file has
-// no network code of its own.
+// Some sites are off-limits to Claude's web fetch. Then Simmer opens the page itself (through
+// page-reader.js) and gives Claude the recipe as text: same result, one extra request.
+//
+// The client and the page reader are passed in (the real ones in the app, fakes in tests),
+// so this file has no network code of its own.
 import { NUTRITION_SCHEMA, makeNutrition } from './nutrition.js';
+import { pageText, pageImage } from './page-reader.js';
 
 export const CLAUDE_MODELS = {
   best: { id: 'claude-opus-5-5', label: 'Best', note: 'Claude Opus 5.5 · about 5–15¢ a recipe' },
@@ -51,7 +55,7 @@ Fields:
 - summary: one appetising sentence describing the dish, from the source; "" if there's nothing to go on.
 - yieldText: as written, e.g. "4 servings", "12 cookies"; "".
 - cuisine: e.g. "Indian", "Mexican", "Italian"; "" if unclear.
-- prepMinutes, cookMinutes: whole minutes from the source; 0 if not given. Don't guess.
+- prepMinutes, cookMinutes: whole minutes from the source when it states them. When it doesn't, add up the times written in the method instead: marinating, soaking and chopping count as prep, time on the heat or in the oven as cook; take the upper end of a range ("12–15 minutes" → 15) and a typical time for steps like "until well browned"; round to the nearest 5. 0 only when the recipe gives nothing to go on.
 - ingredients: every ingredient line with quantity and unit, in order. Keep section headings out; fold "for the sauce:" style groupings into the lines only if needed for clarity.
 - steps: the method, sized for one swipe each. Group small related actions that happen together into one step ("Wait 5 minutes, then stir in the 200 g peas"), but never put the whole method in one step: usually 1 to 3 sentences, and about one timed action per step. The first time a step uses an ingredient, name its exact quantity ("Chop 2 onions and fry them in 2 tbsp oil"), even if the source didn't. Keep every time written out ("for 20 minutes").
 - tags: up to 5 short tags in Title Case: cuisine, kind of dish (e.g. "Dessert", "Breakfast", "Soup", "Salad", "Curry"), and only if clearly true: "Vegetarian", "Vegan", "High Protein", "Quick" (30 minutes or less in total), "Spicy".
@@ -79,12 +83,14 @@ function baseParams(modelId) {
  * The request for one import. `model` is a key of CLAUDE_MODELS or a model ID.
  * `tidy` marks text that is a recipe already in the app, to be cleaned up and broken into steps.
  */
-export function buildRequest({ url = '', text = '', model = 'best', tidy = false }) {
+export function buildRequest({ url = '', text = '', model = 'best', tidy = false, pageURL = '' }) {
   const modelId = CLAUDE_MODELS[model]?.id || model;
   const { params, isOpus } = baseParams(modelId);
   const content = url
     ? `Recipe link: ${url}\n\nOpen it with web_fetch and return the recipe.`
-    : `${tidy ? TIDY_ASK + '\n\n' : ''}Here is the recipe text:\n\n<recipe_text>\n${text}\n</recipe_text>`;
+    : pageURL
+      ? `Simmer opened this recipe page for you (${pageURL}). Here is what it says:\n\n<recipe_text>\n${text}\n</recipe_text>`
+      : `${tidy ? TIDY_ASK + '\n\n' : ''}Here is the recipe text:\n\n<recipe_text>\n${text}\n</recipe_text>`;
   Object.assign(params, {
     system: SYSTEM_PROMPT,
     messages: [{ role: 'user', content }],
@@ -165,24 +171,53 @@ async function send(client, params, signal, onResume = () => {}) {
   return response;
 }
 
-/**
- * Asks Claude for the recipe. Returns a payload for importer.js:
- *   { source: 'claude', url, title, summary, yieldText, cuisine, prepMinutes, cookMinutes,
- *     ingredients, steps, tags, image, nutrition }
- */
-export async function claudeImport({ client, url = '', text = '', model = 'best', tidy = false, signal, onPhase = () => {} }) {
-  const params = buildRequest({ url, text, model, tidy });
-  onPhase(url ? 'fetching' : 'reading');
+/** True when Claude's web fetch ran and every fetch failed (site off-limits, page down, …). */
+export function fetchFailed(content) {
+  const results = (content || []).filter((b) => b.type === 'web_fetch_tool_result');
+  return results.length > 0 && results.every((b) => b.content?.type === 'web_fetch_tool_result_error');
+}
+
+const hasRecipe = (data) => !!data?.found && !!(data.ingredients?.length || data.steps?.length);
+
+/** One request → the parsed reply. Refusals and cut-off turns become clear errors. */
+async function ask(client, params, { signal, onPhase, page }) {
   const response = await send(client, params, signal, () => onPhase('reading'));
   if (response.stop_reason === 'refusal') {
-    throw new ClaudeImportError(url ? "Claude wouldn't read that page. Try pasting the recipe text instead." : "Claude wouldn't work on that recipe.", { kind: 'refused' });
+    throw new ClaudeImportError(page ? "Claude wouldn't read that page. Try pasting the recipe text instead." : "Claude wouldn't work on that recipe.", { kind: 'refused' });
   }
   if (response.stop_reason === 'pause_turn') {
     throw new ClaudeImportError('That page took too long to read. Try again, or paste the recipe text.', { kind: 'page' });
   }
-  const data = replyJSON(response.content);
+  return { response, data: replyJSON(response.content) };
+}
+
+/**
+ * Asks Claude for the recipe. Returns a payload for importer.js:
+ *   { source: 'claude', url, title, summary, yieldText, cuisine, prepMinutes, cookMinutes,
+ *     ingredients, steps, tags, image, nutrition }
+ * `readPage(url, signal)` → the page's HTML; used for a link Claude couldn't open itself.
+ */
+export async function claudeImport({ client, url = '', text = '', model = 'best', tidy = false, signal, onPhase = () => {}, readPage = null }) {
+  onPhase(url ? 'fetching' : 'reading');
+  let { response, data } = await ask(client, buildRequest({ url, text, model, tidy }), { signal, onPhase, page: !!url });
+  let image = data?.image;
+
+  // Claude couldn't open the link (or found no recipe there): open it ourselves and try again.
+  if (url && readPage && (fetchFailed(response.content) || !hasRecipe(data))) {
+    onPhase('opening');
+    let html = '';
+    try { html = await readPage(url, signal); } catch (err) {
+      if (signal?.aborted) throw new ClaudeImportError('Stopped.', { kind: 'aborted', cause: err });
+    }
+    if (html) {
+      onPhase('reading');
+      ({ response, data } = await ask(client, buildRequest({ text: pageText(html, url), pageURL: url, model }), { signal, onPhase, page: true }));
+      image = pageImage(html, url) || data?.image;
+    }
+  }
+
   if (!data) throw new ClaudeImportError("Claude's answer was cut off. Try again.", { kind: 'other' });
-  if (!data.found || (!data.ingredients?.length && !data.steps?.length)) {
+  if (!hasRecipe(data)) {
     const why = String(data.problem || '').trim();
     throw new ClaudeImportError(
       url ? `${why || "Couldn't find a recipe on that page."} Some sites block readers like this: copy the recipe text and paste it instead.`
@@ -191,7 +226,8 @@ export async function claudeImport({ client, url = '', text = '', model = 'best'
     );
   }
   onPhase('done');
-  const image = /^https:\/\//i.test(data.image || '') ? data.image : '';
+  // Many sites still list their photo as http://; the same file is almost always on https://.
+  const img = String(image || '').trim().replace(/^http:\/\//i, 'https://');
   // The estimate is stamped with the ingredients Claude returned, so editing them in review
   // marks it as out of date.
   const nutrition = makeNutrition(data.nutrition, { yieldText: data.yieldText, ingredients: data.ingredients }, { by: 'claude' });
@@ -201,7 +237,7 @@ export async function claudeImport({ client, url = '', text = '', model = 'best'
     title: data.title, summary: data.summary, yieldText: data.yieldText, cuisine: data.cuisine,
     prepMinutes: data.prepMinutes, cookMinutes: data.cookMinutes,
     ingredients: data.ingredients, steps: data.steps, tags: data.tags,
-    image,
+    image: /^https:\/\//i.test(img) ? img : '',
     nutrition,
     usage: response.usage,
   };
