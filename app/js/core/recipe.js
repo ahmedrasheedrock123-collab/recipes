@@ -97,40 +97,37 @@ export function metaLine(r) {
   return parts.join(' · ');
 }
 
-/** The research sample: handy for running the HomeView test before importing anything. */
-export function sampleRecipe() {
+/** The recipe behind "Try a sample": it matches the photo bundled with the app (brand/shakshuka.jpg). */
+export function starterRecipe() {
   const r = newRecipe();
-  r.title = 'Punjabi Chicken Masala Gravy';
-  r.summary = 'A weeknight Punjabi chicken gravy scaled for 550 g of chicken. (Sample recipe for HomeView testing.)';
-  r.yieldText = '2–3 servings';
-  r.cuisine = 'Punjabi';
-  r.prepMinutes = 15;
-  r.cookMinutes = 45;
+  r.title = 'Shakshuka';
+  r.summary = 'Eggs poached in a spiced tomato and pepper sauce. One pan, about half an hour.';
+  r.yieldText = '2 servings';
+  r.cuisine = 'Middle Eastern';
+  r.prepMinutes = 10;
+  r.cookMinutes = 25;
   r.parsedBy = 'manual';
+  r.tags = ['Middle Eastern', 'Vegetarian', 'Breakfast', 'Quick'];
   r.ingredients = [
-    '550 g boneless, skinless chicken thighs, cut into bite-size pieces',
-    '2 tbsp plain, unflavored yogurt',
-    '1/4 tsp turmeric powder',
-    '1 tsp Kashmiri chili powder',
-    '1 tsp salt, divided',
-    '3 tbsp neutral oil',
-    '1 large onion, finely chopped',
-    '1 tbsp ginger-garlic paste',
-    '2 medium tomatoes, pureed',
-    '1 1/2 tsp garam masala',
-    '200 ml water',
-    '2 tbsp chopped fresh coriander',
+    '2 tbsp olive oil',
+    '1 onion, finely chopped',
+    '1 red bell pepper, diced',
+    '3 cloves garlic, minced',
+    '1 tsp ground cumin',
+    '1 tsp sweet paprika',
+    '1/4 tsp chili flakes',
+    '400 g can chopped tomatoes',
+    '1/2 tsp salt',
+    '4 eggs',
+    '2 tbsp chopped fresh parsley or coriander',
+    'Crusty bread or pita, to serve',
   ];
   r.steps = [
-    'Mix the 550 g chicken with 2 tbsp yogurt, 1/4 tsp turmeric, 1 tsp chili powder and 1/2 tsp salt. Set aside for 15 minutes.',
-    'Heat 3 tbsp oil in a heavy pan over medium heat and fry the chopped onion for 10 minutes, until deep golden.',
-    'Stir in 1 tbsp ginger-garlic paste and cook for 1 minute until fragrant.',
-    'Add the 2 pureed tomatoes and the remaining 1/2 tsp salt. Cook for 8 minutes, stirring, until the oil separates.',
-    'Add the marinated chicken and cook on medium-high heat for 5 minutes, turning the pieces.',
-    'Pour in 200 ml water, cover and simmer for 20 minutes, until the chicken is cooked through.',
-    'Stir in 1 1/2 tsp garam masala and simmer uncovered for 2 minutes to thicken the gravy.',
-    'Garnish with 2 tbsp coriander and serve hot with rice or roti.',
+    'Heat 2 tbsp olive oil in a wide pan over medium heat. Cook the chopped onion and diced pepper for 8 minutes, until soft.',
+    'Stir in the 3 cloves garlic, 1 tsp cumin, 1 tsp paprika and 1/4 tsp chili flakes. Cook for 1 minute, until fragrant.',
+    'Add the 400 g chopped tomatoes and 1/2 tsp salt. Simmer for 10 minutes, until the sauce thickens.',
+    'Make 4 wells in the sauce and crack an egg into each. Cover and cook for 6 minutes, until the whites are set and the yolks still soft.',
+    'Scatter over 2 tbsp chopped herbs and serve from the pan with bread.',
   ];
-  r.tags = ['Punjabi', 'Indian', 'High Protein', 'Spicy'];
   return r;
 }

@@ -12,8 +12,9 @@ import { NUTRITION_SCHEMA, makeNutrition } from './nutrition.js';
 import { pageText, pageImage } from './page-reader.js';
 
 export const CLAUDE_MODELS = {
-  best: { id: 'claude-opus-5-5', label: 'Best', note: 'Claude Opus 5.5 · about 5–15¢ a recipe' },
-  cheap: { id: 'claude-haiku-5-5', label: 'Cheaper', note: 'Claude Haiku 5.5 · under 1¢ a recipe' },
+  best: { id: 'claude-opus-5-5', label: 'Best', note: 'Claude Opus 5.5 · most careful, slowest · about 5–15¢ a recipe' },
+  fast: { id: 'claude-sonnet-5-5', label: 'Faster', note: 'Claude Sonnet 5.5 · quicker, nearly as good · about 2–6¢ a recipe' },
+  cheap: { id: 'claude-haiku-5-5', label: 'Cheapest', note: 'Claude Haiku 5.5 · quickest, simplest · under 1¢ a recipe' },
 };
 
 /** The shape Claude must reply in. Every key is required; "" / 0 / [] mean "not on the page". */
@@ -68,7 +69,7 @@ ${NUTRITION_RULES}`;
 const TIDY_ASK = `This recipe is already saved in Simmer, typed in by hand or imported earlier. Tidy it up and break it down for cooking: fix formatting, spelling and odd line breaks, put each ingredient on its own line with the quantity first, and rewrite the method as clear swipe-sized steps with quantities on first use. Keep the same dish, amounts and times; don't add ingredients or steps of your own. Keep the title unless it's messy.`;
 
 /** Shared model options: Opus-class models get the refusal fallback. */
-function baseParams(modelId) {
+export function baseParams(modelId) {
   const isOpus = /opus|fable|sonnet/.test(modelId);
   const params = { model: modelId, max_tokens: 16000 };
   if (isOpus) {
@@ -85,7 +86,7 @@ function baseParams(modelId) {
  */
 export function buildRequest({ url = '', text = '', model = 'best', tidy = false, pageURL = '' }) {
   const modelId = CLAUDE_MODELS[model]?.id || model;
-  const { params, isOpus } = baseParams(modelId);
+  const { params } = baseParams(modelId);
   const content = url
     ? `Recipe link: ${url}\n\nOpen it with web_fetch and return the recipe.`
     : pageURL
@@ -97,9 +98,10 @@ export function buildRequest({ url = '', text = '', model = 'best', tidy = false
     output_config: { effort: 'low', format: { type: 'json_schema', schema: RECIPE_SCHEMA } },
   });
   if (url) {
-    // The newest web fetch (with filtering) runs on Opus/Sonnet/Fable; Haiku uses the basic one.
+    // The basic web fetch on every model: the newer one also runs code to filter the page,
+    // which costs time, and a recipe page is small enough to read whole.
     params.tools = [{
-      type: isOpus ? 'web_fetch_20260209' : 'web_fetch_20250910',
+      type: 'web_fetch_20250910',
       name: 'web_fetch',
       max_uses: 3,
       max_content_tokens: 30000,
@@ -160,7 +162,7 @@ export class ClaudeImportError extends Error {
 }
 
 /** Sends a request, carrying on after `pause_turn` (a server tool can pause a long turn). */
-async function send(client, params, signal, onResume = () => {}) {
+export async function send(client, params, signal, onResume = () => {}) {
   let response;
   for (let round = 0; round < 4; round++) {
     response = await client.beta.messages.create(params, signal ? { signal } : undefined);

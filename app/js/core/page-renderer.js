@@ -92,7 +92,6 @@ ${r.ingredients.map((i) => `    <li>${e(i)}</li>`).join('\n')}
 ${r.steps.map((s) => `    <li>${e(s)}</li>`).join('\n')}
   </ol>
   ${r.sourceURL ? `<p class="src">Adapted from <a href="${e(r.sourceURL)}">${e(hostOf(r.sourceURL))}</a></p>` : ''}
-  ${r.imageCredit?.text ? `<p class="src">${r.imageCredit.url ? `<a href="${e(r.imageCredit.url)}">${e(r.imageCredit.text)}</a>` : e(r.imageCredit.text)}</p>` : ''}
 </main>`;
   const hash = await shortHash(json + body);
 
