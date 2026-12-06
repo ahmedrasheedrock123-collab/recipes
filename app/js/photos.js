@@ -62,7 +62,9 @@ export function toPhoto(r) {
 
 /** The photo's bytes: the original if its host allows it, otherwise Openverse's own copy. */
 export async function photoBlob(photo, fetchImpl = fetch) {
-  for (const url of [photo.full, photo.thumb]) {
+  // Last resort: the same photo through wsrv.nl, which any page may read.
+  const relay = photo.full && !photo.full.startsWith('https://wsrv.nl/') ? `https://wsrv.nl/?url=${encodeURIComponent(photo.full)}&w=1600&h=1600&fit=inside&we&output=jpg&q=82` : null;
+  for (const url of [photo.full, photo.thumb, relay]) {
     if (!url) continue;
     try {
       const resp = await fetchImpl(url, { mode: 'cors' });

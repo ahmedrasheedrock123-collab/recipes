@@ -6,7 +6,7 @@ import { artSVG, artJPEG, canvasJPEG, homeViewGlyph } from './art.js';
 import { parseIngredient } from './core/ingredient-line.js';
 import { formatMinutes } from './core/text-tools.js';
 import { escapeHTML as esc } from './core/page-renderer.js';
-import { PARSE_SOURCES, newRecipe, emptyDraft, draftFromRecipe, applyDraft, metaLine, totalMinutes, sampleRecipe } from './core/recipe.js';
+import { PARSE_SOURCES, newRecipe, emptyDraft, draftFromRecipe, applyDraft, metaLine, totalMinutes, starterRecipe } from './core/recipe.js';
 import { importText, importPayload, looksLikePayload, linkIn } from './core/importer.js';
 import { splitForHomeView } from './core/steps.js';
 import { publishRecipe, unpublishRecipe, isConfigured, publisherFor } from './core/launcher.js';
@@ -15,7 +15,9 @@ import { smartTags, mergeTags } from './core/tags.js';
 import { findPhotos, photoBlob } from './photos.js';
 import { addVideoPhoto } from './core/video-photo.js';
 import { scaleIngredient, scaleStep, baseServings, scaledRecipe } from './core/scale.js';
-import { importWithClaude, tidyWithClaude, nutritionWithClaude, checkKey, CLAUDE_MODELS } from './claude.js';
+import { importWithClaude, tidyWithClaude, nutritionWithClaude, checkKey, CLAUDE_MODELS, webPhotosWithClaude } from './claude.js';
+import { ASSISTANT } from './core/assistant.js';
+import { createChat } from './chat.js';
 import { perServing, nutritionStale } from './core/nutrition.js';
 
 // ───────────────────────── Settings (localStorage) ─────────────────────────
@@ -34,7 +36,9 @@ function loadSettings() {
     quantitiesInSteps: s.quantitiesInSteps ?? true,
     splitSteps: s.splitSteps ?? true,
     claudeKey: s.claudeKey ?? '',
-    claudeModel: CLAUDE_MODELS[s.claudeModel] ? s.claudeModel : 'best',
+    claudeModel: CLAUDE_MODELS[s.claudeModel] ? s.claudeModel : 'fast',
+    speakReplies: s.speakReplies ?? false,
+    remindersShortcut: s.remindersShortcut ?? '',
     forceSafari: s.forceSafari ?? true,
     prepareAhead: s.prepareAhead ?? true,
   };
@@ -50,17 +54,28 @@ const state = {
   recipes: [],
   shopping: [],
   filter: 'all',
+  cuisine: '',          // the Cuisine dropdown on Recipes ('' = all)
+  tag: '',              // the Type dropdown ('' = all)
   search: '',
-  detail: { id: null, section: 'ingredients', checked: new Set(), current: null, addedToList: false },
+  detail: { id: null, section: 'ingredients', checked: new Set(), listed: new Set(), current: null },
   edit: null,           // { mode: 'new' | 'existing', id, draft, fromPayload, note }
   addText: '',
   launch: null,         // { id, phase, seconds, liveURL, error }
   setupLog: [], setupError: null, checking: false,
-  photoFinder: { busy: false, results: null, error: null, picking: null },
+  photoFinder: { busy: false, results: null, error: null, picking: null, open: false },
   claude: { busy: false, phase: '', controller: null, keyCheck: null },
   ai: { id: null, kind: null, controller: null, error: null }, // Claude on a saved recipe: 'tidy' | 'nutrition'
 };
 const hasClaude = () => !!settings.claudeKey.trim();
+
+// Basil, the chat assistant (js/chat.js), with the parts of the app it uses.
+const chat = createChat({
+  state, settings, saveSettings, hasClaude,
+  artwork: (...a) => artwork(...a), flash: (t) => flash(t), render: () => render(), route: () => route(), go: (h) => go(h),
+  saveRecipe: (r) => saveRecipe(r), saveShop: (i) => saveShop(i), newShopItem: (...a) => newShopItem(...a),
+  openSheet: (...a) => openSheet(...a), closeSheet: () => closeSheet(),
+  importLink: (url) => { state.addText = url; go('#/add'); runWithClaude({ url }); },
+});
 
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -98,14 +113,19 @@ function render() {
   const r = route();
   const key = r.name + '/' + (r.id || '');
   const view = $('#view');
-  const screens = { home: homeView, r: detailView, edit: editView, review: editView, add: addView, plan: planView, shop: shopView, settings: settingsView };
-  const screen = screens[r.name] || homeView;
-  view.innerHTML = screen(r);
-  const tabs = { home: 'home', r: 'home', plan: 'plan', shop: 'shop', settings: 'settings', add: 'add' };
+  const screens = { home: homeView, r: detailView, edit: editView, review: editView, add: addView, plan: planView, shop: shopView, settings: settingsView, basil: chat.view };
+  const name = screens[r.name] ? r.name : 'home';
+  view.innerHTML = screens[name](r);
+  document.body.dataset.route = name;
+  const tabs = { home: 'home', r: 'home', plan: 'plan', shop: 'shop', basil: 'basil', add: 'add' };
   document.body.classList.toggle('no-tabs', ['edit', 'review', 'add'].includes(r.name));
   document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tabs[r.name]));
   renderToast();
-  if (key !== lastRoute) { window.scrollTo(0, 0); lastRoute = key; onScroll(); }
+  if (key !== lastRoute) {
+    window.scrollTo(0, 0); lastRoute = key; onScroll();
+    if (r.name === 'r') photoInBackground(r.id);
+    if (r.name === 'basil') chat.shown();
+  }
   view.querySelectorAll('textarea[data-autosize]').forEach(autosize);
 }
 
@@ -123,7 +143,7 @@ function ingredientText(line) {
   return p.quantity ? `<span class="qty">${esc(p.quantity)}</span> ${esc(p.name)}` : esc(line);
 }
 
-/** Port of StepText: times (timers on HomeView) in saffron, quantities in basil. */
+/** A step with its times (timers on HomeView) and quantities picked out in colour. */
 const STEP_PATTERN = /(\b\d+(?:\s*(?:-|–|to)\s*\d+)?\s*(?:minutes?|mins?|hours?|hrs?|seconds?|secs?)\b)|((?:\b\d+\s+)?\b\d+(?:[./]\d+)?\s*(?:g|kg|ml|l|tsp|tbsp|cups?|oz|lbs?|cloves?)\b|[¼½¾⅓⅔])/gis;
 function stepHTML(s) {
   let out = '', last = 0;
@@ -140,46 +160,82 @@ function greeting() {
   return h >= 5 && h < 12 ? 'Good morning' : h >= 12 && h < 17 ? 'Good afternoon' : 'Good evening';
 }
 
+/** The big question on Recipes, for the time of day. */
+function headline() {
+  const h = new Date().getHours();
+  if (h >= 5 && h < 11) return 'What’s for<br>breakfast?';
+  if (h >= 11 && h < 15) return 'What’s for<br>lunch?';
+  if (h >= 15 && h < 17) return 'Something good<br>for later?';
+  if (h >= 17 && h < 22) return 'What are we<br>cooking tonight?';
+  return 'Fancy a<br>late-night bite?';
+}
+
 // ───────────────────────── Recipes (home) ─────────────────────────
 
-const FILTERS = [['all', 'All', 'grid'], ['favorites', 'Favorites', 'heart'], ['planned', 'Planned', 'calendar']];
+const FILTERS = [['all', 'All'], ['favorites', 'Favorites', 'heart']];
 
 function filtered() {
   const q = state.search.trim().toLowerCase();
   return [...state.recipes]
     .sort((a, b) => b.createdAt - a.createdAt)
-    .filter((r) => {
-      if (state.filter === 'all') return true;
-      if (state.filter === 'favorites') return r.isFavorite;
-      if (state.filter === 'planned') return !!r.plannedFor;
-      const tag = state.filter.replace(/^tag:/, '').toLowerCase();
-      return (r.tags || []).some((t) => t.toLowerCase() === tag);
-    })
+    .filter((r) => state.filter !== 'favorites' || r.isFavorite)
+    .filter((r) => !state.cuisine || inCuisine(r, state.cuisine))
+    .filter((r) => !state.tag || (r.tags || []).some((t) => t.toLowerCase() === state.tag.toLowerCase()))
     .filter((r) => !q || r.title.toLowerCase().includes(q) || r.cuisine.toLowerCase().includes(q)
       || (r.tags || []).some((t) => t.toLowerCase().includes(q)) || r.ingredients.some((i) => i.toLowerCase().includes(q)));
 }
 
-/** The tags used most across the recipe box, for the filter chips. */
-function topTags(limit = 6) {
-  const count = new Map();
-  for (const r of state.recipes) for (const t of r.tags || []) count.set(t, (count.get(t) || 0) + 1);
-  return [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, limit).map(([t]) => t);
+// The two dropdowns on Recipes. A recipe's cuisine is its Cuisine field, or a tag naming a
+// cuisine used elsewhere in the box ("Indian"); every other tag is a type of dish ("Curry",
+// "Quick", "Vegetarian").
+const cap = (t) => t.replace(/\b\p{L}/gu, (c) => c.toUpperCase());
+function cuisineNames() {
+  const names = new Map();
+  for (const r of state.recipes) { const c = String(r.cuisine || '').trim(); if (c) names.set(c.toLowerCase(), cap(c)); }
+  return names;
+}
+const inCuisine = (r, c) => {
+  const k = c.toLowerCase();
+  return String(r.cuisine || '').trim().toLowerCase() === k || (r.tags || []).some((t) => t.toLowerCase() === k);
+};
+/** [[value, label, count]] for a dropdown, most used first. */
+function pickOptions(kind) {
+  const cuisines = cuisineNames(), count = new Map();
+  const add = (key, label) => { const e = count.get(key) || [label, 0]; e[1]++; count.set(key, e); };
+  for (const r of state.recipes) {
+    const seen = new Set();
+    if (kind === 'cuisine') {
+      for (const k of cuisines.keys()) if (inCuisine(r, k) && !seen.has(k)) { seen.add(k); add(k, cuisines.get(k)); }
+    } else {
+      for (const t of r.tags || []) { const k = t.toLowerCase(); if (!cuisines.has(k) && !seen.has(k)) { seen.add(k); add(k, cap(t)); } }
+    }
+  }
+  return [...count.values()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([label, n]) => [label, label, n]);
+}
+function pickHTML(id, kind, value, allLabel) {
+  const opts = pickOptions(kind);
+  if (!opts.length) return '';
+  return `<label class="pick ${value ? 'on' : ''}"><select id="${id}" aria-label="${allLabel}">
+    <option value="">${allLabel}</option>${opts.map(([v, label, n]) => `<option value="${esc(v)}" ${value.toLowerCase() === v.toLowerCase() ? 'selected' : ''}>${esc(label)} (${n})</option>`).join('')}
+  </select>${icon('down', 14)}</label>`;
 }
 
+// The steam mark, drawn in the current colour.
+const MARK = '<svg width="26" height="26" viewBox="0 0 96 96" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path stroke-width="7" d="M59 15c-14 5-22 12-20 21 2 8 19 11 20 20 1 8-7 14-20 17"/><path stroke-width="4" d="M69 29c-5 3-7 7-4 12m-39 8c5 4 5 9 1 14"/><path stroke-width="5" d="M25 81h46"/></svg>';
+
 function homeView() {
-  const n = state.recipes.length, favs = state.recipes.filter((r) => r.isFavorite).length;
+  const picks = pickHTML('pick-cuisine', 'cuisine', state.cuisine, 'Cuisine') + pickHTML('pick-tag', 'tag', state.tag, 'Type');
   return `<div class="page">
-    <div class="home-head">
-      <div>
-        <img class="lockup" src="brand/simmer-lockup-cream.svg" alt="Simmer" width="116" height="35">
-        <p class="eyebrow">${greeting()}</p>
-        <h1 class="display">What are we<br>cooking tonight?</h1>
-        ${n ? `<div class="count">${plural(n, 'recipe')} · ${plural(favs, 'favorite')}</div>` : ''}
+    <header class="home-top"><span class="brand">${MARK}Simmer</span><a class="icon-btn" href="#/settings" aria-label="Settings">${icon('gear', 20)}</a></header>
+    <p class="eyebrow">${greeting()}</p>
+    <h1 class="display">${headline()}</h1>
+    ${state.recipes.length ? `
+      <label class="search">${icon('search', 18)}<input type="search" id="search" placeholder="Search your recipes" value="${esc(state.search)}" autocomplete="off" enterkeyhint="search"></label>
+      <div class="filters">
+        ${FILTERS.map(([k, label, ic]) => `<button class="chip ${state.filter === k ? 'on' : ''}" data-action="filter" data-filter="${k}" aria-pressed="${state.filter === k}">${ic ? icon(ic, 15) : ''}${label}</button>`).join('')}
+        ${picks}
+        ${state.cuisine || state.tag ? `<button class="pick-clear" data-action="clear-picks" aria-label="Clear filters">${icon('x', 14, 2.4)}</button>` : ''}
       </div>
-    </div>
-    ${n ? `
-      <label class="search">${icon('search', 18)}<input type="search" id="search" placeholder="Recipes, ingredients, cuisines" value="${esc(state.search)}" autocomplete="off" enterkeyhint="search"></label>
-      <div class="chips" role="tablist">${FILTERS.map(([k, label, ic]) => `<button class="chip ${state.filter === k ? 'on' : ''}" data-action="filter" data-filter="${k}" role="tab" aria-selected="${state.filter === k}">${icon(ic, 16)}${label}</button>`).join('')}${topTags().map((t) => { const k = `tag:${t}`; return `<button class="chip tag ${state.filter === k ? 'on' : ''}" data-action="filter" data-filter="${esc(k)}" role="tab" aria-selected="${state.filter === k}">${icon('tag', 14)}${esc(t)}</button>`; }).join('')}</div>
       <div id="grid">${gridHTML()}</div>` : emptyKitchen()}
   </div>`;
 }
@@ -188,13 +244,13 @@ function gridHTML() {
   const list = filtered();
   if (!list.length) {
     const searching = !!state.search.trim();
-    return `<div class="nothing"><strong>${searching ? 'No matches' : 'Nothing here yet'}</strong>${searching ? 'Try another ingredient or title.' : 'Recipes you mark will show up here.'}</div>`;
+    const picking = !!(state.cuisine || state.tag);
+    return `<div class="nothing"><strong>${searching || picking ? 'No matches' : 'Nothing here yet'}</strong>${searching ? 'Try another ingredient or title.' : picking ? 'No recipe fits all of those. Try clearing a filter.' : 'Tap the heart on a recipe to keep it here.'}</div>`;
   }
   return `<div class="grid">${list.map((r) => `
     <a class="card-btn" href="#/r/${encodeURIComponent(r.id)}">
       <div class="thumb">${artwork(r, 328, 400)}
         <button class="fav ${r.isFavorite ? 'on' : ''}" data-action="fav" data-id="${r.id}" aria-label="${r.isFavorite ? 'Unfavorite' : 'Favorite'}">${icon(r.isFavorite ? 'heartFill' : 'heart', 16, 2.2)}</button>
-        ${r.publishedURL ? `<span class="ready-tag">${homeViewGlyph(11)} Ready</span>` : ''}
       </div>
       <div class="card-title">${esc(r.title || 'Untitled')}</div>
       <div class="card-meta">${esc(metaLine(r))}</div>
@@ -203,12 +259,12 @@ function gridHTML() {
 
 function emptyKitchen() {
   return `<div class="empty">
-    <div class="empty-art"><div class="art"><img src="brand/shakshuka.jpg" alt="Eggs poaching in a cast-iron skillet of tomato sauce"></div><div class="badge"><img src="brand/simmer-mark.svg" alt="" width="40" height="40"></div></div>
-    <h2>Your recipe box is empty</h2>
-    <p>Tap <b>Add</b> at the bottom and paste a recipe link or the recipe itself. Simmer tidies it into steps with quantities, ready for Start Cooking on HomeView.</p>
+    <div class="empty-art"><div class="art"><img src="brand/shakshuka.jpg" alt="Eggs poaching in a skillet of tomato sauce"></div></div>
+    <h2>Start your recipe box</h2>
+    <p>Paste a link or a recipe and Simmer turns it into clear steps with a photo, ready to cook from.</p>
     <div class="stack">
-      <a class="btn-accent" href="#/add">${icon('plus', 18, 2.4)} Add a Recipe</a>
-      <button class="btn-quiet wide" data-action="sample">${icon('flask', 18)} Try the Sample Recipe</button>
+      <a class="btn-accent" href="#/add">${icon('plus', 18, 2.4)} Add a recipe</a>
+      <button class="btn-quiet wide" data-action="sample">Try a sample recipe</button>
     </div>
   </div>`;
 }
@@ -220,7 +276,7 @@ function detailView({ id }) {
   if (!r) return `<div class="page"><div class="topbar"><a class="icon-btn" href="#/" aria-label="Back">${icon('back')}</a></div><div class="nothing"><strong>Recipe not found</strong>It may have been deleted.</div></div>`;
   const d = state.detail;
   if (d.id !== r.id) {
-    Object.assign(d, { id: r.id, section: 'ingredients', checked: new Set(), current: null, addedToList: false, servings: null, breakdown: false });
+    Object.assign(d, { id: r.id, section: 'ingredients', checked: new Set(), listed: new Set(), current: null, servings: null, breakdown: false });
     prepareAhead(r, { onlyIfNew: true });
   }
   const base = baseServings(r.yieldText), serves = d.servings || base, factor = base ? serves / base : 1;
@@ -236,10 +292,10 @@ function detailView({ id }) {
   return `<div class="float-bar" id="floatbar">
       <a class="icon-btn" href="#/" aria-label="Back">${icon('back')}</a>
       <span class="spacer"></span>
-      <button class="hv-btn" data-action="homeview" data-id="${r.id}" ${busy ? 'disabled' : ''} aria-label="Open on HomeView">${busy ? '<span class="spinner" style="width:16px;height:16px;border-width:2px"></span>' : homeViewGlyph(17)} HomeView</button>
+      <button class="hv-btn" data-action="homeview" data-id="${r.id}" ${busy ? 'disabled' : ''} aria-label="Open on HomeView">${busy ? '<span class="spinner"></span>' : homeViewGlyph(17)} HomeView</button>
       <button class="icon-btn" data-action="more" data-id="${r.id}" aria-label="More">${icon('more')}</button>
     </div>
-    <div class="page" style="padding-top:0">
+    <div class="page flush">
     <div class="detail-hero">${artwork(r, 720, 800)}</div>
     <div class="detail-body">
       <div>
@@ -254,9 +310,8 @@ function detailView({ id }) {
         <button class="cook-btn" data-action="homeview" data-id="${r.id}" ${busy ? 'disabled' : ''}>${homeViewGlyph(18)} Cook on HomeView</button>
         <p class="cook-sub">${r.publishedURL ? 'Page is live · opens in Safari for Handoff' : 'Publishes a cook-along page and opens it in Safari'}</p>
       </div>
-      ${claudeCardHTML(r)}
       ${base ? `<div class="servings card">
-        <span><b>${servesNoun(r.yieldText, serves)}</b>${factor !== 1 ? `<small>Recipe makes ${base} · amounts adjusted</small>` : '<small>Tap − or + to change the amounts</small>'}</span>
+        <span><b>${servesNoun(r.yieldText, serves)}</b>${factor !== 1 ? `<small>Recipe makes ${base} · amounts adjusted</small>` : '<small>Tap − or + to scale it</small>'}</span>
         <span class="stepper big">
           <button data-action="servings" data-delta="-1" aria-label="Fewer" ${serves <= 1 ? 'disabled' : ''}>−</button>
           <output aria-live="polite">${serves}</output>
@@ -264,27 +319,32 @@ function detailView({ id }) {
         </span>
         ${factor !== 1 ? `<button class="mini-btn" data-action="servings-reset">Reset</button>` : ''}
       </div>` : ''}
-      <div class="segment ${d.section === 'steps' ? 'steps' : ''}" role="tablist">
+      <div class="segment" role="tablist">
         <button class="${d.section === 'ingredients' ? 'on' : ''}" data-action="section" data-section="ingredients" role="tab">Ingredients<i>${r.ingredients.length}</i></button>
         <button class="${d.section === 'steps' ? 'on' : ''}" data-action="section" data-section="steps" role="tab">Steps<i>${r.steps.length}</i></button>
       </div>
       ${d.section === 'ingredients' ? `
         <div class="stack">
           <ul class="rows card">${r.ingredients.map((line, i) => `
-            <li><button class="row-btn ${d.checked.has(i) ? 'done' : ''}" data-action="check" data-index="${i}" aria-pressed="${d.checked.has(i)}">
-              <span class="check">${d.checked.has(i) ? icon('check', 14, 3) : ''}</span><span class="line-text">${ingredientText(scaleIngredient(line, factor))}</span>
-            </button></li>`).join('')}</ul>
-          <button class="btn-quiet wide" data-action="to-list" data-id="${r.id}" ${d.addedToList ? 'disabled' : ''}>${icon(d.addedToList ? 'check' : 'basket', 18)} ${d.addedToList ? 'Added to Shopping List' : 'Add All to Shopping List'}</button>
+            <li class="ing-row"><button class="row-btn ${d.checked.has(i) ? 'done' : ''}" data-action="check" data-index="${i}" aria-pressed="${d.checked.has(i)}">
+              <span class="check">${d.checked.has(i) ? icon('check', 14, 3) : ''}</span><span class="line-text">${ingredientText(scaleIngredient(line, factor))}</span></button>
+              <button class="row-add ${d.listed.has(i) ? 'on' : ''}" data-action="list-one" data-index="${i}" ${d.listed.has(i) ? 'disabled' : ''} aria-label="${d.listed.has(i) ? 'On your shopping list' : 'Add to shopping list'}">${icon(d.listed.has(i) ? 'check' : 'basket', 17, d.listed.has(i) ? 2.6 : 1.9)}</button>
+            </li>`).join('')}</ul>
+          <p class="group-foot">Tick what you already have. Tap a basket to put just that item on your shopping list.</p>
+          ${(() => {
+            const need = r.ingredients.filter((_, i) => !d.checked.has(i) && !d.listed.has(i)).length;
+            return `<button class="btn-quiet wide" data-action="to-list" data-id="${r.id}" ${need ? '' : 'disabled'}>${icon(need ? 'basket' : 'check', 18)} ${!need ? 'All on your shopping list' : d.checked.size ? `Add the ${need} I don’t have` : 'Add all to shopping list'}</button>`;
+          })()}
         </div>` : `
         <div class="stack">
           <ol class="steps-list">${r.steps.map((s, i) => `
             <li><button class="step ${d.current === i ? 'current' : ''}" data-action="step" data-index="${i}"><span class="num">${i + 1}</span><span>${stepHTML(scaleStep(s, factor))}</span></button></li>`).join('')}</ol>
-          <p class="muted small" style="margin:2px 4px">Tap a step to keep your place. Times in orange become tappable timers on HomeView.${factor !== 1 ? ' Weights and spoons in the steps are adjusted for your servings; check counts like “2 onions” against the ingredients.' : ''}</p>
+          <p class="group-foot">Tap a step to keep your place. Times in orange become tap-to-start timers on HomeView.${factor !== 1 ? ' Weights and spoons in the steps are adjusted for your servings; check counts like “2 onions” against the ingredients.' : ''}</p>
         </div>`}
+      ${claudeCardHTML(r)}
       <div class="foot">
         <span>${icon(src.icon, 14)} ${esc(src.label)}</span>
-        ${r.sourceURL ? `<a href="${esc(r.sourceURL)}" target="_blank" rel="noopener" style="color:inherit;display:inline-flex;gap:6px;align-items:center">${icon('link', 14)} Original: ${esc(host)}</a>` : ''}
-        ${r.imageCredit?.text ? `<a href="${esc(r.imageCredit.url || '#')}" target="_blank" rel="noopener" class="credit">${icon('photo', 14)} ${esc(r.imageCredit.text)}</a>` : ''}
+        ${r.sourceURL ? `<a href="${esc(r.sourceURL)}" target="_blank" rel="noopener">${icon('link', 14)} Original: ${esc(host)}</a>` : ''}
       </div>
     </div></div>`;
 }
@@ -314,7 +374,7 @@ function nutritionHTML(r) {
   const per = perServing(n), stale = nutritionStale(r), open = state.detail.breakdown;
   const cells = [['Calories', per.calories, 'kcal'], ['Protein', per.protein, 'g'], ['Carbs', per.carbs, 'g'], ['Fat', per.fat, 'g']];
   const total = (k) => n.items.reduce((t, it) => t + it[k], 0);
-  return `<section class="macros ${stale ? 'stale' : ''}" aria-label="Nutrition per serving">
+  return `<section class="macros" aria-label="Nutrition per serving">
     <div class="macro-grid">${cells.map(([name, v, unit]) => `<div class="macro"><b>${fmtG(v)}<small>${unit}</small></b><span>${name}</span></div>`).join('')}</div>
     <button class="macro-foot" data-action="macro-details" aria-expanded="${open}">
       <span>Per serving · serves ${n.servings} · estimated by Claude</span><span class="chev ${open ? 'open' : ''}">${icon('down', 14, 2.4)}</span></button>
@@ -339,7 +399,7 @@ const AI_TASKS = {
 function claudeCardHTML(r) {
   const head = `<div class="claude-head">${icon('sparkles', 16)} <b>Claude</b></div>`;
   if (!hasClaude()) {
-    return `<div class="card claude-card">${head}<p class="muted small" style="margin:0">Add your Claude API key in <a href="#/settings">Settings</a> to tidy up recipes and see calories and macros per serving.</p></div>`;
+    return `<div class="card claude-card">${head}<p class="muted small claude-off">Add your Claude API key in <a href="#/settings">Settings</a> to tidy up recipes and see calories and macros per serving.</p></div>`;
   }
   const ai = state.ai;
   const row = (kind) => {
@@ -351,7 +411,7 @@ function claudeCardHTML(r) {
     return `<button class="claude-row" data-action="ai-${kind}" data-id="${r.id}" ${ai.kind ? 'disabled' : ''}>
       <span class="claude-ic">${icon(t.icon, 18)}</span><span><b>${title}</b><small>${t.sub}</small></span><span class="arrow">${icon('arrow', 14, 2.4)}</span></button>`;
   };
-  const err = ai.error?.id === r.id ? `<div class="note warn" style="margin:4px 0 0"><b>Couldn't do that</b>${esc(ai.error.message)}${ai.error.kind === 'key' ? ' <a href="#/settings" style="color:var(--saffron)">Open Settings</a>' : ''}</div>` : '';
+  const err = ai.error?.id === r.id ? `<div class="note warn"><b>Couldn't do that</b>${esc(ai.error.message)}${ai.error.kind === 'key' ? ' <a href="#/settings">Open Settings</a>' : ''}</div>` : '';
   return `<div class="card claude-card">${head}${row('tidy')}${row('nutrition')}${err}</div>`;
 }
 
@@ -384,7 +444,7 @@ async function runRecipeAI(r, kind) {
     d.tags = mergeTags(old.tags, d.tags).slice(0, 6);
     d.nutrition ||= old.nutrition;
     state.edit = { mode: 'existing', id: r.id, draft: d, noteTitle: 'Tidied by Claude', note: 'Check the ingredients and steps, then tap Save. Nothing changes until you do; Cancel keeps the recipe as it was.' };
-    state.photoFinder = { busy: false, results: null, error: null, picking: null };
+    resetFinder();
     go(`#/edit/${encodeURIComponent(r.id)}`);
   } catch (err) {
     const stopped = err.kind === 'aborted' || ai.controller.signal.aborted;
@@ -538,7 +598,7 @@ function renderToast() {
       <a class="btn-accent" href="${esc(link.href)}" target="${link.target}" rel="noopener" data-action="opened">${icon('compass', 18)} Open in Safari</a>
       ${navigator.share ? `<button class="btn-quiet" data-action="share-page">${icon('share', 18)} AirDrop…</button>` : `<button class="btn-quiet" data-action="copy-page">${icon('link', 18)} Copy link</button>`}
     </div>
-    ${link.target === '_self' ? `<a class="muted small" href="${esc(L.liveURL)}" target="_blank" rel="noopener" style="text-align:center">Safari didn't open? Open the page here instead</a>` : ''}`;
+    ${link.target === '_self' ? `<a class="toast-alt" href="${esc(L.liveURL)}" target="_blank" rel="noopener">Safari didn't open? Open the page here instead</a>` : ''}`;
   } else if (L.phase === 'failed') {
     actions = `<div class="toast-actions"><button class="btn-quiet" data-action="retry">Retry</button>${!isConfigured(settings) ? '<a class="btn-quiet" href="#/settings">Settings</a>' : ''}</div>`;
   }
@@ -550,7 +610,7 @@ function renderToast() {
 }
 
 function openSetupSheet() {
-  openSheet(`<div style="color:var(--saffron);margin:4px">${homeViewGlyph(34)}</div>
+  openSheet(`<div class="lead-icon">${homeViewGlyph(34)}</div>
     <h3>One-time setup</h3>
     <p class="sub">Safari on HomeView needs a public web page with the recipe's data. Connect your free GitHub Pages repo once in Settings and the HomeView button does the rest.</p>
     <div class="actions"><a class="btn-accent" href="#/settings" data-action="close-sheet">Open Settings</a><button class="btn-quiet wide" data-action="close-sheet">Not now</button></div>`);
@@ -564,7 +624,7 @@ function addView() {
   const ai = hasClaude(), busy = state.claude.busy;
   return `<div class="page">
     <div class="topbar"><div class="side"><a class="link-btn" href="#/">Cancel</a></div><div class="title">Add Recipe</div><div class="side right"></div></div>
-    <h1 class="display" style="font-size:24px;margin:12px 0 16px">${ai ? 'Paste a recipe link, or the recipe itself.' : "Paste the recipe itself — however it's written."}</h1>
+    <h1 class="display small">${ai ? 'Paste a recipe link, or the recipe itself.' : "Paste the recipe itself — however it's written."}</h1>
     <textarea id="add-text" class="paste-box" ${busy ? 'disabled' : ''} placeholder="Grandma's dal&#10;2 cups red lentils&#10;1 onion, chopped&#10;…&#10;Fry the onion for 8 minutes…">${esc(t)}</textarea>
     <div class="row-actions">
       <button class="btn-quiet" data-action="paste">${icon('clip', 18)} Paste</button>
@@ -574,15 +634,15 @@ function addView() {
     </div>
     <div id="add-msg">${busy ? claudeProgressHTML() : ''}</div>
     <div class="card tips">${ai ? `
-      <div>${icon('sparkles', 18)}<span><b style="color:var(--ink)">Claude is on.</b> Paste a link from any recipe site, or text from anywhere (notes, captions, a message). Claude reads it and fills in the steps with quantities, times, tags and a photo.</span></div>` : `
-      <div>${icon('quote', 18)}<span><b style="color:var(--ink)">Text:</b> notes, captions or a typed recipe. Headings like “Ingredients” and “Method” help. Simple rules read it here, so check the result.</span></div>
-      <div>${icon('sparkles', 18)}<span><b style="color:var(--ink)">Want to just paste a link?</b> Add a Claude key in <a href="#/settings" style="color:var(--saffron)">Settings</a>.</span></div>`}
+      <div>${icon('sparkles', 18)}<span><b>Claude is on.</b> Paste a link from any recipe site, or text from anywhere (notes, captions, a message). Claude reads it and fills in the steps with quantities, times, tags and a photo.</span></div>` : `
+      <div>${icon('quote', 18)}<span><b>Text:</b> notes, captions or a typed recipe. Headings like “Ingredients” and “Method” help. Simple rules read it here, so check the result.</span></div>
+      <div>${icon('sparkles', 18)}<span><b>Want to just paste a link?</b> Add a Claude key in <a href="#/settings">Settings</a>.</span></div>`}
       <div>${icon('seal', 18)}<span>You review everything before it's saved.</span></div>
     </div>
     <h2 class="section">Other ways to add</h2>
-    <div class="form-group other-ways">
+    <div class="form-group">
       <button class="add-line" data-action="write-it">${icon('pencil', 18)} Write It Myself</button>
-      <button class="add-line" data-action="sample">${icon('flask', 18)} Add the Sample Recipe</button>
+      <button class="add-line" data-action="sample">${icon('flask', 18)} Add a Sample Recipe</button>
     </div>
     </div>
     <div class="bottom-bar"><button class="btn-accent" data-action="run-import" ${t.trim() && !busy ? '' : 'disabled'}>${icon(ai ? 'sparkles' : 'wand', 18)} ${ai ? 'Import with Claude' : 'Import Recipe'}</button></div>`;
@@ -596,7 +656,7 @@ const CLAUDE_PHASES = {
 };
 function claudeProgressHTML() {
   const [head, sub] = CLAUDE_PHASES[state.claude.phase] || CLAUDE_PHASES.reading;
-  return `<div class="card claude-progress"><span class="spinner"></span><span><b>${head}</b>${sub ? `<small>${sub}</small>` : ''}</span>
+  return `<div class="card busy-line"><span class="spinner"></span><span><b>${head}</b>${sub ? `<small>${sub}</small>` : ''}</span>
     <button class="mini-btn" data-action="claude-cancel">Stop</button></div>`;
 }
 
@@ -629,7 +689,7 @@ async function runWithClaude({ url = '', text = '' }) {
       startReview(fallback, { note: `${err.message} Simmer read it with its simple rules instead, so check it carefully.` });
       return;
     }
-    $('#add-msg').innerHTML = `<div class="note warn" style="margin-bottom:14px"><b>Couldn't import that</b>${esc(err.message)}${err.kind === 'key' ? ' <a href="#/settings" style="color:var(--saffron)">Open Settings</a>' : ''}</div>`;
+    $('#add-msg').innerHTML = `<div class="note warn"><b>Couldn't import that</b>${esc(err.message)}${err.kind === 'key' ? ' <a href="#/settings">Open Settings</a>' : ''}</div>`;
   }
 }
 
@@ -646,23 +706,23 @@ function runImport(text) {
     const linkOnly = link && t.length < 400 && t.replace(link, '').trim().length < 40;
     if (hasClaude()) { runWithClaude(linkOnly ? { url: link } : { text: t }); return; }
     if (linkOnly) {
-      msg.innerHTML = `<div class="note warn" style="margin-bottom:14px"><b>Links can't be read inside the app</b>Web pages don't let other sites read them. Add a Claude key in <a href="#/settings" style="color:var(--saffron)">Settings</a> and links just work. Or copy the recipe text from the page and paste it here.</div>`;
+      msg.innerHTML = `<div class="note warn"><b>Links can't be read inside the app</b>Web pages don't let other sites read them. Add a Claude key in <a href="#/settings">Settings</a> and links just work. Or copy the recipe text from the page and paste it here.</div>`;
       return;
     }
     const d = importText(t, settings);
     if (!d.ingredients.length && !d.steps.length && !d.title) throw new Error("Couldn't find a recipe in that text.");
     addVideoPhoto(d, t).then(() => { if (route().name === 'add') startReview(d); });
   } catch (err) {
-    msg.innerHTML = `<div class="note warn" style="margin-bottom:14px"><b>Couldn't import that</b>${esc(err.message)}</div>`;
+    msg.innerHTML = `<div class="note warn"><b>Couldn't import that</b>${esc(err.message)}</div>`;
   }
 }
 
 function startReview(draft, extra = {}) {
   state.edit = { mode: 'new', id: null, draft, ...extra };
-  state.photoFinder = { busy: false, results: null, error: null, picking: null };
+  resetFinder();
   go('#/review');
   // A recipe that came without a photo: start looking straight away (only its title is sent).
-  if (!draft.imageData && !draft.imageURL && draft.title.trim()) searchPhotos();
+  if (!draft.imageData && !draft.imageURL && draft.title.trim()) searchPhotos({ auto: true });
   // A photo link that won't load (some sites block it): drop it and look for one instead.
   else if (draft.imageURL && !draft.imageData) {
     const probe = new Image();
@@ -670,7 +730,7 @@ function startReview(draft, extra = {}) {
       if (state.edit?.draft !== draft) return;
       syncLinesFromDOM();
       draft.imageURL = null;
-      if (draft.title.trim()) searchPhotos(); else if (route().name === 'review') render();
+      if (draft.title.trim()) searchPhotos({ auto: true }); else if (route().name === 'review') render();
     };
     probe.src = draft.imageURL;
   }
@@ -684,7 +744,7 @@ function editView({ name, id }) {
     if (!r) return '<div class="page"><div class="nothing"><strong>Recipe not found</strong></div></div>';
     if (!state.edit || state.edit.id !== r.id) {
       state.edit = { mode: 'existing', id: r.id, draft: draftFromRecipe(r) };
-      state.photoFinder = { busy: false, results: null, error: null, picking: null };
+      resetFinder();
     }
   } else if (!state.edit || state.edit.mode !== 'new') {
     state.edit = { mode: 'new', id: null, draft: emptyDraft() };
@@ -706,10 +766,10 @@ function editView({ name, id }) {
       <div class="title">${e.mode === 'new' ? 'Review Recipe' : 'Edit Recipe'}</div>
       <div class="side right"><button class="link-btn" data-action="save-edit" id="save-btn" ${d.title.trim() ? '' : 'disabled'}>Save</button></div>
     </div>
-    ${e.note ? `<div class="note ${e.noteTitle ? 'ai' : 'warn'}" style="margin-top:10px"><b>${esc(e.noteTitle || 'Check this one')}</b>${esc(e.note)}</div>` : ''}
+    ${e.note ? `<div class="note ${e.noteTitle ? 'ai' : 'warn'}"><b>${esc(e.noteTitle || 'Check this one')}</b>${esc(e.note)}</div>` : ''}
     <div class="edit-hero" id="edit-hero">${artwork({ title: d.title, imageData: d.imageData, imageURL: d.imageURL }, 720, 380)}
       <div class="bar"><span class="glass">${icon(src.icon, 13)} ${esc(src.label)}</span>
-        <span style="display:flex;gap:8px">${d.imageData || d.imageURL ? `<button class="glass-round" data-action="remove-photo" aria-label="Remove photo">${icon('x', 16)}</button>` : ''}
+        <span>${d.imageData || d.imageURL ? `<button class="glass-round" data-action="remove-photo" aria-label="Remove photo">${icon('x', 16)}</button>` : ''}
         <label class="glass-round" aria-label="Choose photo">${icon('photo', 18)}<input type="file" accept="image/*" id="photo-input" class="sr-only"></label></span>
       </div>
     </div>
@@ -737,41 +797,151 @@ function editView({ name, id }) {
     <div class="form-group">${lineRows(d.steps, 'steps')}
       <button class="add-line" data-action="line-add" data-list="steps">${icon('plus', 18, 2.4)} Add Step</button></div>
     <p class="group-foot">HomeView shows one step per screen. Write times like “simmer for 20 minutes” so they become tap-to-start timers, and put quantities in the step.</p>
-    ${d.steps.length ? `<button class="btn-quiet wide" data-action="steps-regroup" style="margin-top:10px">${icon('wand', 18)} Regroup Steps for HomeView</button>` : ''}
+    ${d.steps.length ? `<button class="btn-quiet wide gap-top" data-action="steps-regroup">${icon('wand', 18)} Regroup Steps for HomeView</button>` : ''}
 
     <h2 class="section">Source</h2>
     <div class="form-group"><div class="field"><input data-field="sourceURL" type="url" inputmode="url" autocapitalize="off" placeholder="Original link (optional)" value="${esc(d.sourceURL || '')}"></div></div>
-    ${e.mode === 'existing' ? '' : '<div style="height:20px"></div>'}
   </div>`;
 }
 
-/** Suggested photos for a recipe without one (found by title on Openverse, credited). */
+/**
+ * Finding a photo. With a Claude key, Claude searches recipe sites for this dish and each page's
+ * own photo is a choice (real photos of the real dish). Without one, Openverse's free photos
+ * by title. A recipe that already has a photo can look for a better one.
+ */
 function photoFinderHTML(d) {
-  if (d.imageData || d.imageURL) {
-    return d.imageCredit?.text ? `<p class="group-foot credit-note">${icon('photo', 13)} ${esc(d.imageCredit.text)}</p>` : '';
-  }
   const f = state.photoFinder;
-  const head = `<div class="finder-head"><span>${icon('photo', 16)} <b>No photo yet</b></span>
-    <button class="mini-btn" data-action="photo-search" ${f.busy || !d.title.trim() ? 'disabled' : ''}>${f.busy ? 'Searching…' : f.results ? 'Search again' : 'Find one'}</button></div>`;
+  const has = !!(d.imageData || d.imageURL);
+  if (has && !f.open) {
+    return `<div class="photo-meta"><button class="mini-btn" data-action="photo-search" ${d.title.trim() ? '' : 'disabled'}>${icon('photo', 14)} Find a better photo</button></div>`;
+  }
+  return `<div id="photo-finder">${finderCardHTML(d)}</div>`;
+}
+
+/** A fresh, closed photo finder (stops a search still running for the last recipe). */
+function resetFinder() {
+  state.photoFinder.controller?.abort();
+  state.photoFinder = { busy: false, results: null, error: null, picking: null, open: false };
+}
+
+function finderCardHTML(d) {
+  const f = state.photoFinder;
+  const has = !!(d.imageData || d.imageURL);
+  const results = f.results || [];
+  const head = `<div class="finder-head"><span>${icon('photo', 16)} <b>${has ? 'Other photos' : 'No photo yet'}</b></span>
+    <button class="mini-btn" data-action="photo-search" ${f.busy || !d.title.trim() ? 'disabled' : ''}>${f.busy ? '<span class="spinner tiny"></span> Searching…' : f.done ? 'Search again' : 'Find one'}</button></div>`;
   let body = '';
   if (f.error) body = `<p class="muted small">${esc(f.error)}</p>`;
-  else if (f.results && !f.results.length) body = '<p class="muted small">No matching photos. Try a simpler title, or choose your own with the camera button.</p>';
-  else if (f.results) {
-    body = `<div class="photo-strip">${f.results.map((p, i) => `<button class="photo-pick ${f.picking === i ? 'busy' : ''}" data-action="photo-pick" data-index="${i}" aria-label="Use ${esc(p.title)}"><img src="${esc(p.thumb)}" alt="" loading="lazy" onerror="this.parentNode.remove()"></button>`).join('')}</div>
-      <p class="muted small">Creative Commons photos found by the recipe's title. Tap one to use it; its credit is kept with the recipe.</p>`;
-  } else body = '<p class="muted small">Simmer can look for a free-to-use photo by the recipe\'s title, or you can choose your own.</p>';
+  else if (results.length) {
+    body = `<div class="photo-strip">${results.map((p, i) => `<button class="photo-pick ${f.picking === i ? 'busy' : ''} ${f.chosen === p.id ? 'chosen' : ''}" data-action="photo-pick" data-index="${i}" aria-label="Use ${esc(p.title)}"><img src="${esc(p.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.remove()"></button>`).join('')}</div>
+      <p class="muted small">${f.web ? 'Photos of this dish from recipe sites. Tap one to use it.' : "Free-to-use photos found by the recipe's title. Tap one to use it."}</p>`;
+  } else if (f.busy) {
+    body = `<p class="muted small">${f.web ? 'Claude is looking on recipe sites for photos of this dish…' : 'Looking for photos…'}</p>`;
+  } else if (f.done) {
+    body = '<p class="muted small">No matching photos. Try a simpler title, or choose your own with the camera button.</p>';
+  } else {
+    body = `<p class="muted small">${hasClaude() ? 'Claude can find real photos of this dish on recipe sites' : 'Simmer can look for a free-to-use photo by the recipe\'s title'}, or you can choose your own.</p>`;
+  }
   return `<div class="card finder">${head}${body}</div>`;
 }
 
-async function searchPhotos() {
+/** Repaints the finder (and the photo above it) without re-rendering the form being typed in. */
+function paintFinder() {
+  const d = state.edit?.draft;
+  if (!d || !['review', 'edit'].includes(route().name)) return;
+  const box = $('#photo-finder');
+  if (box) box.innerHTML = finderCardHTML(d); else { syncLinesFromDOM(); render(); }
+}
+
+async function searchPhotos({ auto = false } = {}) {
   const d = state.edit?.draft;
   if (!d?.title.trim()) return;
-  const f = state.photoFinder = { busy: true, results: null, error: null, picking: null, forTitle: d.title };
-  if (route().name === 'review' || route().name === 'edit') render();
-  try { f.results = await findPhotos(d.title); }
-  catch { f.error = "Couldn't reach the photo search. Check your connection, or choose your own photo."; }
-  f.busy = false;
-  if (state.edit?.draft === d && (route().name === 'review' || route().name === 'edit')) { syncLinesFromDOM(); render(); }
+  state.photoFinder.controller?.abort();
+  const f = state.photoFinder = { busy: true, results: [], error: null, picking: null, done: false, open: true, web: hasClaude(), controller: new AbortController() };
+  const current = () => state.edit?.draft === d && state.photoFinder === f;
+  syncLinesFromDOM(); render();
+  const openverse = async () => { f.web = false; f.results = await findPhotos(d.title); };
+  try {
+    if (f.web) {
+      await webPhotosWithClaude({
+        apiKey: settings.claudeKey.trim(), title: d.title.trim(), cuisine: d.cuisine, signal: f.controller.signal,
+        onPhoto: (p) => {
+          if (!current()) return;
+          f.results.push(p);
+          // A new recipe with no photo: use the first real one straight away (others stay as choices).
+          if (auto && f.results.length === 1 && !d.imageData && !d.imageURL) pickPhoto(0, { quiet: true });
+          else paintFinder();
+        },
+      });
+      if (current() && !f.results.length) await openverse();
+    } else await openverse();
+  } catch (err) {
+    if (!current() || err.kind === 'aborted' || f.controller.signal.aborted) return;
+    try { if (!f.results.length) await openverse(); } catch { f.error = "Couldn't reach the photo search. Check your connection, or choose your own photo."; }
+  }
+  if (!current()) return;
+  f.busy = false; f.done = true;
+  paintFinder();
+}
+
+/** Uses result i as the recipe's photo: downloaded, resized and kept with the recipe. */
+async function pickPhoto(i, { quiet = false } = {}) {
+  const f = state.photoFinder, photo = f.results?.[i], d = state.edit?.draft;
+  if (!photo || !d || f.picking != null) return;
+  f.picking = i; paintFinder();
+  try {
+    const data = bytesToDataURL(await resizeToJPEG(await photoBlob(photo)));
+    if (state.edit?.draft !== d) return;
+    syncLinesFromDOM();
+    Object.assign(d, { imageData: data, imageURL: null, imageCredit: photo.credit });
+    f.chosen = photo.id;
+    if (!quiet) flash('Photo added');
+  } catch (err) { if (!quiet) flash(err.message); }
+  f.picking = null;
+  if (state.edit?.draft === d && ['review', 'edit'].includes(route().name)) render();
+}
+
+/**
+ * A photo for a saved recipe that has none, found without anyone waiting: on the recipe in the
+ * box, on its card and on its HomeView page (republished with the photo). With a Claude key the
+ * photo comes from recipe sites; otherwise (or if that finds nothing) from Openverse's free
+ * photos. Each recipe is tried once, so a dish with no photo anywhere isn't searched for every
+ * time it's opened. `choices` are photos already found while the recipe was being reviewed.
+ */
+const photoJobs = new Set();
+async function photoInBackground(id, { choices = [] } = {}) {
+  const r0 = byId(id);
+  if (!r0 || r0.imageData || r0.imageURL || r0.photoTried || photoJobs.has(id) || !r0.title.trim() || !navigator.onLine) return;
+  photoJobs.add(id);
+  try {
+    const sources = [
+      async () => choices,
+      async () => (hasClaude() ? webPhotosWithClaude({ apiKey: settings.claudeKey.trim(), title: r0.title.trim(), cuisine: r0.cuisine }) : []),
+      async () => findPhotos(r0.title),
+    ];
+    let data = null, chosen = null;
+    for (const source of sources) {
+      let photos = [];
+      try { photos = await source(); } catch { /* try the next source */ }
+      for (const p of photos.slice(0, 5)) {
+        try { data = bytesToDataURL(await resizeToJPEG(await photoBlob(p))); chosen = p; break; } catch { /* next photo */ }
+      }
+      if (data) break;
+    }
+    const r = byId(id);
+    if (!r || r.imageData || r.imageURL) return; // deleted, or given a photo meanwhile
+    Object.assign(r, data ? { imageData: data, imageURL: null, imageCredit: chosen.credit || null } : {}, { photoTried: true });
+    await saveRecipe(r);
+    if (data) {
+      prepareAhead(r);
+      if (['home', 'r', 'plan', 'basil'].includes(route().name) && !$('#sheet-host').firstChild) render();
+    }
+  } finally { photoJobs.delete(id); }
+}
+
+/** At launch: any recipe still without a photo gets one, a few at a time. */
+async function fillMissingPhotos() {
+  for (const r of state.recipes.filter((x) => !x.imageData && !x.imageURL && !x.photoTried).slice(0, 8)) await photoInBackground(r.id);
 }
 
 function syncLinesFromDOM() {
@@ -784,11 +954,18 @@ async function saveEdit() {
   syncLinesFromDOM();
   const e = state.edit;
   if (!e.draft.title.trim()) return;
+  const found = state.photoFinder.results || [];
+  resetFinder();
   let r;
   if (e.mode === 'new') r = applyDraft(newRecipe(), e.draft);
   else r = applyDraft(structuredClone(byId(e.id)), e.draft);
+  const noPhoto = !r.imageData && !r.imageURL;
+  // Saved before the photo search finished: it carries on for the saved recipe. A photo removed on
+  // purpose while editing stays removed.
+  if (noPhoto && e.mode !== 'new') r.photoTried = true;
   await saveRecipe(r);
   prepareAhead(r);
+  if (noPhoto && e.mode === 'new') photoInBackground(r.id, { choices: found });
   state.edit = null;
   state.addText = '';
   if (e.mode === 'new') { history.replaceState(null, '', '#/'); go(`#/r/${encodeURIComponent(r.id)}`); }
@@ -802,7 +979,9 @@ function planView() {
   const sorted = [...state.recipes].sort((a, b) => a.title.localeCompare(b.title));
   return `<div class="page">
     <p class="eyebrow">The week ahead</p>
-    <h1 class="display" style="margin-bottom:6px">Meal plan</h1>
+    <h1 class="display">Meal plan</h1>
+    ${hasClaude() && state.recipes.length ? `<button class="ask-banner" data-action="ask-basil" data-prompt="Plan my dinners for the next few days from my recipes, and put them on my meal plan.">
+      <span class="avatar">${icon('leaf', 20)}</span><span><b>Let ${ASSISTANT} plan it</b><small>Picks from your recipes and fills in the week</small></span>${icon('arrow', 16, 2.2)}</button>` : ''}
     ${days.map((day, i) => {
       const key = todayKey(day);
       const planned = sorted.filter((r) => r.plannedFor === key);
@@ -823,7 +1002,7 @@ function openPlanSheet(r) {
   openSheet(`<h3>Plan ${esc(r.title)}</h3><p class="sub">Pick a day to cook it.</p>
     <input type="date" class="date-input" id="plan-date" min="${todayKey()}" value="${r.plannedFor || todayKey()}">
     <div class="actions"><button class="btn-accent" data-action="plan-save" data-id="${r.id}">Plan</button>
-    ${r.plannedFor ? `<button class="btn-quiet wide" data-action="unplan" data-id="${r.id}" style="color:var(--ember)">Remove from Plan</button>` : ''}
+    ${r.plannedFor ? `<button class="btn-quiet wide danger" data-action="unplan" data-id="${r.id}">Remove from Plan</button>` : ''}
     <button class="btn-quiet wide" data-action="close-sheet">Cancel</button></div>`);
 }
 
@@ -833,17 +1012,31 @@ function shopView() {
   const items = [...state.shopping].sort((a, b) => a.createdAt - b.createdAt);
   const sources = [...new Set(items.map((i) => i.source))];
   return `<div class="page">
-    <div class="home-head"><div><p class="eyebrow">For the market</p><h1 class="display">Shopping</h1></div>
-      <div style="display:flex;gap:8px;margin-top:4px">
+    <div class="head-row"><div><p class="eyebrow">For the market</p><h1 class="display">Shopping</h1></div>
+      <div class="tools">
         <button class="icon-btn" data-action="share-list" aria-label="Share list" ${items.some((i) => !i.isDone) ? '' : 'disabled'}>${icon('share', 18)}</button>
         <button class="icon-btn" data-action="list-menu" aria-label="More" ${items.length ? '' : 'disabled'}>${icon('more')}</button></div></div>
-    <div class="form-group" style="margin-top:18px"><form class="add-item" data-form="add-item">${icon('plus', 20, 2.4)}<input id="new-item" placeholder="Add an item" enterkeyhint="done" autocomplete="off"></form></div>
+    <div class="form-group gap-top"><form class="add-item" data-form="add-item">${icon('plus', 20, 2.4)}<input id="new-item" placeholder="Add an item" enterkeyhint="done" autocomplete="off"></form></div>
     ${!items.length ? '<div class="nothing"><strong>Your list is empty</strong>Add a recipe\'s ingredients from its page, or type items above.</div>' : ''}
     ${sources.map((s) => `<h2 class="section">${esc(s || 'Extras')}</h2>
       <ul class="rows card">${items.filter((i) => i.source === s).map((i) => `<li><div class="shop-row">
         <button class="row-btn ${i.isDone ? 'done' : ''}" data-action="shop-toggle" data-id="${i.id}" aria-pressed="${i.isDone}"><span class="check">${i.isDone ? icon('check', 14, 3) : ''}</span><span class="line-text">${ingredientText(i.text)}</span></button>
         <button class="x" data-action="shop-delete" data-id="${i.id}" aria-label="Delete">${icon('x', 15, 2.2)}</button></div></li>`).join('')}</ul>`).join('')}
   </div>`;
+}
+
+/** What's left to buy, one item per line (the form Reminders and Notes turn into a list). */
+const shoppingText = () => state.shopping.filter((i) => !i.isDone).sort((a, b) => a.createdAt - b.createdAt).map((i) => i.text).join('\n');
+
+function remindersHelp() {
+  openSheet(`<h3>Send your list to Reminders</h3>
+    <p class="sub">Two ways, both keep each item as its own reminder.</p>
+    <div class="form-group gap-top">
+      <div class="howto"><span class="n">A</span><span><b>Quickest:</b> tap <b>Copy List</b>, open a list in Reminders and paste. Each line becomes a reminder.</span></div>
+      <div class="howto"><span class="n">B</span><span><b>One tap, every time:</b> in the Shortcuts app, make a shortcut called <b>Simmer Shopping</b> with these actions: <b>Split Text</b> (Shortcut Input, by New Lines) → <b>Repeat with Each</b> → <b>Add New Reminder</b> (Repeat Item, to your shopping list). Then type its name in Settings → Shopping list.</span></div>
+    </div>
+    <p class="group-foot">For Siri: in the shortcut’s details, set “If there’s no input” to <b>Get Clipboard</b>. Then tap Copy List and say “Hey Siri, Simmer Shopping”.</p>
+    <div class="actions"><button class="btn-accent" data-action="copy-list">Copy List</button><button class="btn-quiet wide" data-action="close-sheet">Close</button></div>`);
 }
 
 let lastStamp = 0;
@@ -862,7 +1055,8 @@ function settingsView() {
   const base = isConfigured(s) ? siteBase(s) : 'https://you.github.io/recipes/';
   const fieldIn = (key, label, ph, type = 'text') => `<div class="field"><label>${label}</label><input data-setting="${key}" type="${type}" placeholder="${ph}" value="${esc(s[key])}" autocapitalize="off" autocomplete="off" spellcheck="false"></div>`;
   return `<div class="page">
-    <p class="eyebrow">Simmer</p><h1 class="display">Settings</h1>
+    <div class="topbar"><a class="icon-btn" href="#/" aria-label="Back">${icon('back')}</a></div>
+    <h1 class="display gap-top">Settings</h1>
 
     <h2 class="section">Publishing</h2>
     <div class="form-group">
@@ -871,7 +1065,7 @@ function settingsView() {
       ${fieldIn('branch', 'Branch', 'main')}
       ${fieldIn('token', 'Token', 'Fine-grained token', 'password')}
       ${fieldIn('customBase', 'Domain', 'Custom domain (optional)')}
-      <button class="add-line" data-action="connect" ${state.checking || !isConfigured(s) ? 'disabled' : ''}>${state.checking ? '<span class="spinner" style="width:18px;height:18px;border-width:2px"></span> Connecting…' : `${icon('link', 18)} Connect &amp; Set Up Pages`}</button>
+      <button class="add-line" data-action="connect" ${state.checking || !isConfigured(s) ? 'disabled' : ''}>${state.checking ? '<span class="spinner tiny"></span> Connecting…' : `${icon('link', 18)} Connect &amp; Set Up Pages`}</button>
       ${state.setupLog.length || state.setupError ? `<div class="log">${state.setupLog.map((l) => `<div>${esc(l)}</div>`).join('')}${state.setupError ? `<div class="err">${esc(state.setupError)}</div>` : ''}</div>` : ''}
     </div>
     <p class="group-foot">HomeView loads the recipe page itself, so it must be at a public HTTPS address. Simmer uses the same GitHub Pages repo this app lives in. Make a fine-grained token for only that repo with <b>Contents</b> and <b>Pages</b>: read &amp; write. The token stays on this iPhone, in this app. Pages go to ${esc(base)}r/&lt;random&gt;/ – unlisted and no-index, but anyone with the link (or browsing the public repo) can read them.</p>
@@ -881,10 +1075,24 @@ function settingsView() {
       ${fieldIn('claudeKey', 'API key', 'sk-ant-…', 'password')}
       <div class="field"><label>Model</label><span class="seg-mini">${Object.entries(CLAUDE_MODELS).map(([k, m]) => `<button class="${s.claudeModel === k ? 'on' : ''}" data-action="claude-model" data-model="${k}">${m.label}</button>`).join('')}</span></div>
       <div class="field"><span class="muted small">${esc(CLAUDE_MODELS[s.claudeModel].note)}</span></div>
-      <button class="add-line" data-action="claude-check" ${hasClaude() && state.claude.keyCheck !== 'checking' ? '' : 'disabled'}>${state.claude.keyCheck === 'checking' ? '<span class="spinner" style="width:18px;height:18px;border-width:2px"></span> Checking…' : `${icon('check', 18)} Check Key`}</button>
+      <button class="add-line" data-action="claude-check" ${hasClaude() && state.claude.keyCheck !== 'checking' ? '' : 'disabled'}>${state.claude.keyCheck === 'checking' ? '<span class="spinner tiny"></span> Checking…' : `${icon('check', 18)} Check Key`}</button>
       ${state.claude.keyCheck && state.claude.keyCheck !== 'checking' ? `<div class="log">${state.claude.keyCheck.ok ? `<div>✓ Key works · ${esc(state.claude.keyCheck.text)}</div>` : `<div class="err">${esc(state.claude.keyCheck.text)}</div>`}</div>` : ''}
     </div>
-    <p class="group-foot">With a key, you can paste a recipe link (or any text) and Claude reads it, fills in steps with quantities, times, tags and a photo, and works out calories and macros per serving. On any recipe, the Claude section can tidy it up or recalculate the nutrition. Get a key at <b>console.anthropic.com</b> → API Keys (add some credit under Billing; you pay per use) and set a monthly limit there. The key stays in this app on this device and isn't in backups. Only the link or text you paste, or the recipe you ask Claude about, is sent to Anthropic.</p>
+    <p class="group-foot">With a key, you can paste a recipe link (or any text) and Claude reads it, fills in steps with quantities, times, tags and a photo, and works out calories and macros per serving. It also powers ${ASSISTANT}, the assistant you chat with. Get a key at <b>console.anthropic.com</b> → API Keys (add some credit under Billing; you pay per use) and set a monthly limit there. The key stays in this app on this device and isn't in backups. Anthropic gets only what Claude needs: the link or text you paste, the recipe you ask about, a dish's name when it looks for a photo, and, when you chat with ${ASSISTANT}, your messages, your recipe names and what ${ASSISTANT} remembers about you.</p>
+
+    <h2 class="section">${ASSISTANT}</h2>
+    <div class="form-group">
+      <label class="field"><span class="grow">Read replies aloud</span><input type="checkbox" class="toggle" data-setting-bool="speakReplies" ${s.speakReplies ? 'checked' : ''}></label>
+      <button class="add-line" data-action="basil-memory">${icon('bulb', 18)} What ${ASSISTANT} remembers about you</button>
+    </div>
+    <p class="group-foot">${ASSISTANT} keeps short notes on what you tell it (what you eat, who you cook for, recipes you passed on) so its suggestions get better. The notes stay on this device, go into backups, and you can delete any of them.</p>
+
+    <h2 class="section">Shopping list</h2>
+    <div class="form-group">
+      ${fieldIn('remindersShortcut', 'Shortcut', 'Shortcut name')}
+      <button class="add-line" data-action="reminders-help">${icon('list', 18)} How to send your list to Reminders</button>
+    </div>
+    <p class="group-foot">A web app can't write to Reminders by itself. A one-off shortcut in the Shortcuts app does it for you; then Shopping → ••• → Send to Reminders adds every item in one tap.</p>
 
     <h2 class="section">Cooking</h2>
     <div class="form-group">
@@ -907,14 +1115,14 @@ function settingsView() {
     <h2 class="section">Backup</h2>
     <div class="form-group">
       <button class="add-line" data-action="export">${icon('download', 18)} Export Backup (JSON)</button>
-      <label class="add-line" style="cursor:pointer">${icon('upload', 18)} Import Backup…<input type="file" accept="application/json,.json" id="backup-input" class="sr-only"></label>
+      <label class="add-line">${icon('upload', 18)} Import Backup…<input type="file" accept="application/json,.json" id="backup-input" class="sr-only"></label>
     </div>
-    <p class="group-foot">${plural(state.recipes.length, 'recipe')} and ${plural(state.shopping.length, 'shopping item')} on this device. Backups include photos and your plan, never your token. Save one to Files now and then: if iOS clears website data, this is how you get your recipes back.</p>
+    <p class="group-foot">${plural(state.recipes.length, 'recipe')} and ${plural(state.shopping.length, 'shopping item')} on this device. Backups include photos, your plan and what Basil remembers, never your token or API key. Save one to Files now and then: if iOS clears website data, this is how you get your recipes back.</p>
   </div>`;
 }
 
 async function exportBackup() {
-  const data = { app: 'simmer', version: 1, exportedAt: new Date().toISOString(), recipes: state.recipes, shopping: state.shopping };
+  const data = { app: 'simmer', version: 1, exportedAt: new Date().toISOString(), recipes: state.recipes, shopping: state.shopping, memory: chat.memory() };
   const name = `simmer-backup-${todayKey()}.json`;
   const file = new File([JSON.stringify(data, null, 1)], name, { type: 'application/json' });
   if (navigator.canShare?.({ files: [file] })) {
@@ -947,6 +1155,7 @@ async function importBackup(file) {
   { confirmImport: async () => {
     await db.putMany('recipes', recipes);
     await db.putMany('shopping', shopping);
+    if (Array.isArray(data.memory)) chat.addMemories(data.memory);
     await loadAll();
     closeSheet();
     render();
@@ -964,7 +1173,7 @@ function openSheet(html, handlers = {}) {
 function closeSheet() { $('#sheet-host').innerHTML = ''; sheetHandlers = {}; }
 
 function menuSheet(title, items) {
-  openSheet(`${title ? `<h3>${esc(title)}</h3>` : ''}<div class="menu card" style="margin-top:8px">${items.map((it) =>
+  openSheet(`${title ? `<h3>${esc(title)}</h3>` : ''}<div class="menu card">${items.map((it) =>
     it.href ? `<a href="${esc(it.href)}" ${it.target ? `target="${it.target}" rel="noopener"` : ''} data-action="close-sheet" class="${it.danger ? 'danger' : ''}">${icon(it.icon)}${esc(it.label)}</a>`
       : `<button data-action="${it.action}" ${it.id ? `data-id="${it.id}"` : ''} class="${it.danger ? 'danger' : ''}">${icon(it.icon)}${esc(it.label)}</button>`).join('')}</div>
     <div class="actions"><button class="btn-quiet wide" data-action="close-sheet">Cancel</button></div>`);
@@ -1003,9 +1212,13 @@ function bytesToDataURL(bytes) {
 // ───────────────────────── Actions ─────────────────────────
 
 const actions = {
+  ...chat.actions,
   sample: async () => {
     closeSheet();
-    const r = sampleRecipe();
+    const r = starterRecipe();
+    // Its photo ships with the app, so the sample looks right even offline.
+    try { r.imageData = bytesToDataURL(await resizeToJPEG(await (await fetch('brand/shakshuka.jpg')).blob())); }
+    catch { r.imageURL = new URL('brand/shakshuka.jpg', location.href).href; }
     await saveRecipe(r);
     if (route().name !== 'home') go('#/'); else render();
     flash('Sample recipe added');
@@ -1025,23 +1238,35 @@ const actions = {
     const d = state.detail, r = byId(d.id), base = baseServings(r?.yieldText);
     if (!base) return;
     d.servings = Math.min(99, Math.max(1, (d.servings || base) + +el.dataset.delta));
-    d.addedToList = false;
+    d.listed = new Set(); // the amounts changed, so what's on the list no longer matches
     render();
   },
-  'servings-reset': () => { state.detail.servings = null; state.detail.addedToList = false; render(); },
+  'servings-reset': () => { state.detail.servings = null; state.detail.listed = new Set(); render(); },
   check: (el) => {
     const i = +el.dataset.index, c = state.detail.checked;
     c.has(i) ? c.delete(i) : c.add(i);
     render();
   },
   step: (el) => { const i = +el.dataset.index; state.detail.current = state.detail.current === i ? null : i; render(); },
-  'to-list': async (el) => {
-    const r = forCooking(byId(el.dataset.id));
-    closeSheet();
-    for (const line of r.ingredients) await saveShop(newShopItem(line, r.title));
-    if (route().name === 'r') state.detail.addedToList = true;
+  // One ingredient onto the shopping list (the basket on its row).
+  'list-one': async (el) => {
+    const d = state.detail, r = forCooking(byId(d.id)), i = +el.dataset.index;
+    if (!r || d.listed.has(i)) return;
+    await saveShop(newShopItem(r.ingredients[i], r.title));
+    d.listed.add(i);
     render();
-    flash(`Added ${plural(r.ingredients.length, 'item')} to Shopping`);
+    flash('Added to Shopping');
+  },
+  // Everything still needed: not ticked as "have it", not already added. From the recipe's menu
+  // (no ticks to go by), that's every ingredient.
+  'to-list': async (el) => {
+    const r = forCooking(byId(el.dataset.id)), d = state.detail;
+    const onPage = route().name === 'r' && d.id === r.id && !$('#sheet-host').firstChild;
+    closeSheet();
+    const picks = r.ingredients.map((line, i) => [line, i]).filter(([, i]) => !onPage || (!d.checked.has(i) && !d.listed.has(i)));
+    for (const [line, i] of picks) { await saveShop(newShopItem(line, r.title)); if (d.id === r.id) d.listed.add(i); }
+    render();
+    flash(`Added ${plural(picks.length, 'item')} to Shopping`);
   },
   homeview: (el) => sendToHomeView(byId(el.dataset.id)),
   retry: () => { const r = byId(state.launch?.id); if (r) sendToHomeView(r); },
@@ -1081,7 +1306,7 @@ const actions = {
   delete: (el) => {
     const r = byId(el.dataset.id);
     openSheet(`<h3>Delete ${esc(r.title)}?</h3><p class="sub">This removes it from Simmer${r.publishedURL ? ' and takes its HomeView page down' : ''}. It can't be undone.</p>
-      <div class="actions"><button class="btn-accent" style="background:var(--ember)" data-action="delete-yes" data-id="${r.id}">Delete Recipe</button><button class="btn-quiet wide" data-action="close-sheet">Cancel</button></div>`);
+      <div class="actions"><button class="btn-accent danger" data-action="delete-yes" data-id="${r.id}">Delete Recipe</button><button class="btn-quiet wide" data-action="close-sheet">Cancel</button></div>`);
   },
   'delete-yes': async (el) => {
     const r = byId(el.dataset.id);
@@ -1113,7 +1338,7 @@ const actions = {
     const day = el.dataset.day;
     const list = [...state.recipes].sort((a, b) => a.title.localeCompare(b.title));
     openSheet(`<h3>${new Date(day + 'T00:00').toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
-      <div class="menu card" style="margin-top:8px">${list.map((r) => `<button data-action="plan-day" data-id="${r.id}" data-day="${day}">${icon('book')}${esc(r.title)}</button>`).join('')}</div>
+      <div class="menu card">${list.map((r) => `<button data-action="plan-day" data-id="${r.id}" data-day="${day}">${icon('book')}${esc(r.title)}</button>`).join('')}</div>
       <div class="actions"><button class="btn-quiet wide" data-action="close-sheet">Cancel</button></div>`);
   },
   'plan-day': async (el) => {
@@ -1135,14 +1360,28 @@ const actions = {
     render();
   },
   'share-list': async () => {
-    const text = state.shopping.filter((i) => !i.isDone).sort((a, b) => a.createdAt - b.createdAt).map((i) => `• ${i.text}`).join('\n');
+    const text = shoppingText();
     if (navigator.share) { try { await navigator.share({ text }); } catch { /* cancelled */ } }
     else copyText(text, 'List copied');
   },
   'list-menu': () => menuSheet('Shopping list', [
+    { action: 'to-reminders', icon: 'list', label: 'Send to Reminders' },
+    { action: 'copy-list', icon: 'clip', label: 'Copy List' },
     { action: 'clear-checked', icon: 'check', label: 'Clear Checked' },
     { action: 'clear-all', icon: 'trash', label: 'Clear All', danger: true },
   ]),
+  'copy-list': () => { closeSheet(); copyText(shoppingText(), 'List copied'); },
+  // Reminders has no door for web apps, but the Shortcuts app does: a shortcut the user makes
+  // once takes the list as text and adds a reminder per line.
+  'to-reminders': () => {
+    const name = settings.remindersShortcut.trim(), text = shoppingText();
+    if (!text) { closeSheet(); return flash('Nothing left to buy'); }
+    if (!name) return remindersHelp();
+    closeSheet();
+    location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(name)}&input=text&text=${encodeURIComponent(text)}`;
+  },
+  'reminders-help': () => remindersHelp(),
+  'ask-basil': (el) => chat.ask(el.dataset.prompt),
   'clear-checked': async () => {
     for (const i of state.shopping.filter((x) => x.isDone)) await db.delete('shopping', i.id);
     state.shopping = state.shopping.filter((x) => !x.isDone);
@@ -1161,7 +1400,12 @@ const actions = {
       $('#add-text')?.focus();
     }
   },
-  'filter-tag': (el, ev) => { ev.preventDefault(); state.filter = `tag:${el.dataset.tag}`; state.search = ''; go('#/'); },
+  'filter-tag': (el, ev) => {
+    ev.preventDefault();
+    const t = el.dataset.tag;
+    if (cuisineNames().has(t.toLowerCase())) { state.cuisine = cap(t); state.tag = ''; } else { state.tag = cap(t); state.cuisine = ''; }
+    state.filter = 'all'; state.search = ''; go('#/');
+  },
   'tags-suggest': () => {
     syncLinesFromDOM();
     const d = state.edit.draft;
@@ -1178,21 +1422,8 @@ const actions = {
     flash(before === d.steps.length ? 'Steps already suit HomeView' : `${before} steps → ${d.steps.length}`);
   },
   'photo-search': () => { syncLinesFromDOM(); searchPhotos(); },
-  'photo-pick': async (el) => {
-    const f = state.photoFinder, photo = f.results?.[+el.dataset.index];
-    if (!photo || f.picking != null) return;
-    syncLinesFromDOM();
-    f.picking = +el.dataset.index; render();
-    try {
-      const d = state.edit.draft;
-      d.imageData = bytesToDataURL(await resizeToJPEG(await photoBlob(photo)));
-      d.imageURL = null;
-      d.imageCredit = photo.credit;
-      flash('Photo added');
-    } catch (err) { flash(err.message); }
-    f.picking = null;
-    render();
-  },
+  'photo-pick': (el) => pickPhoto(+el.dataset.index),
+  'clear-picks': () => { state.cuisine = ''; state.tag = ''; render(); },
   'claude-cancel': () => state.claude.controller?.abort(),
   'ai-tidy': (el) => runRecipeAI(byId(el.dataset.id), 'tidy'),
   'ai-nutrition': (el) => runRecipeAI(byId(el.dataset.id), 'nutrition'),
@@ -1232,6 +1463,7 @@ const actions = {
   'cancel-edit': () => {
     const e = state.edit;
     state.edit = null;
+    resetFinder();
     if (e?.mode === 'existing') history.back(); else go(state.addText ? '#/add' : '#/');
   },
   'save-edit': () => saveEdit(),
@@ -1260,6 +1492,7 @@ document.addEventListener('click', (ev) => {
 
 document.addEventListener('input', (ev) => {
   const t = ev.target;
+  if (chat.input(t)) return;
   if (t.id === 'search') {
     state.search = t.value;
     $('#grid').innerHTML = gridHTML();
@@ -1293,6 +1526,7 @@ document.addEventListener('input', (ev) => {
 document.addEventListener('change', async (ev) => {
   const t = ev.target;
   if (t.dataset.settingBool) { settings[t.dataset.settingBool] = t.checked; saveSettings(); }
+  else if (t.id === 'pick-cuisine' || t.id === 'pick-tag') { state[t.id === 'pick-cuisine' ? 'cuisine' : 'tag'] = t.value; render(); }
   else if (t.id === 'photo-input' && t.files[0]) {
     syncLinesFromDOM();
     try {
@@ -1306,6 +1540,7 @@ document.addEventListener('change', async (ev) => {
 });
 
 document.addEventListener('submit', async (ev) => {
+  if (chat.submit(ev.target)) { ev.preventDefault(); return; }
   if (ev.target.dataset.form !== 'add-item') return;
   ev.preventDefault();
   const input = $('#new-item');
@@ -1314,6 +1549,14 @@ document.addEventListener('submit', async (ev) => {
   await saveShop(newShopItem(text));
   render();
   $('#new-item').focus();
+});
+
+// Return sends a message to Basil (Shift+Return for a new line).
+document.addEventListener('keydown', (ev) => {
+  if (ev.target.id === 'basil-input' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+    ev.preventDefault();
+    ev.target.form.requestSubmit();
+  }
 });
 
 function autosize(t) {
@@ -1352,6 +1595,7 @@ window.addEventListener('scroll', onScroll, { passive: true });
   takeImportFromHash();
   render();
   persist();
+  fillMissingPhotos();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }

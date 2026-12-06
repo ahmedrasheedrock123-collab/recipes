@@ -1,17 +1,17 @@
-// Port of GeneratedArt + HomeViewGlyph from Mise/Theme/Theme.swift, drawn as SVG.
-// Every recipe without a photo gets a stable gradient "plate" with a little glyph.
+// The stand-in for a recipe photo: a soft "plate" with a little glyph, the same one every time
+// for the same title. Simmer looks for a real photo for every recipe; this shows until it has one.
 
-const rgb = (r, g, b) => `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`;
+// [paper, deeper paper, ink] per plate: soft, so a missing photo still sits well on a light page.
 const PALETTES = [
-  [[0.16, 0.07, 0.05], [0.42, 0.15, 0.08], [0.98, 0.62, 0.30]],
-  [[0.04, 0.11, 0.10], [0.10, 0.30, 0.24], [0.55, 0.88, 0.68]],
-  [[0.08, 0.07, 0.17], [0.22, 0.17, 0.42], [0.98, 0.78, 0.40]],
-  [[0.15, 0.04, 0.09], [0.40, 0.10, 0.20], [1.00, 0.60, 0.62]],
-  [[0.10, 0.10, 0.04], [0.30, 0.28, 0.10], [0.95, 0.82, 0.36]],
-  [[0.04, 0.08, 0.14], [0.10, 0.22, 0.36], [0.55, 0.80, 1.00]],
-].map(([deep, base, glow]) => ({ deep: rgb(...deep), base: rgb(...base), glow: rgb(...glow) }));
+  ['#fbe6d8', '#f5cdb4', '#c2532a'],
+  ['#e0f0e6', '#c3e0cf', '#2c7a57'],
+  ['#e8e4f6', '#d2cbed', '#5a4aa6'],
+  ['#fae0e3', '#f2c4ca', '#b33a4c'],
+  ['#f7edca', '#eedc9f', '#94700f'],
+  ['#e0ecf7', '#c5dbef', '#2f69a1'],
+].map(([base, deep, ink]) => ({ base, deep, ink }));
 
-/** Same djb2 as the Swift version (64-bit wrapping Int), so a title gets the same colours. */
+/** djb2, so a title always gets the same colours. */
 export function seedHash(seed) {
   let h = 5381n;
   for (const ch of seed) h = BigInt.asIntN(64, (h << 5n) + h + BigInt(ch.codePointAt(0)));
@@ -57,13 +57,12 @@ export function artSVG(seed, w = 400, h = 400) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
 <defs>
 <linearGradient id="${id}l" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${p.base}"/><stop offset="1" stop-color="${p.deep}"/></linearGradient>
-<radialGradient id="${id}r"><stop offset="0" stop-color="${p.glow}" stop-opacity=".55"/><stop offset="1" stop-color="${p.glow}" stop-opacity="0"/></radialGradient>
-<filter id="${id}f" filterUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}"><feGaussianBlur in="SourceGraphic" stdDeviation="${(side * 0.03).toFixed(2)}" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<radialGradient id="${id}r"><stop offset="0" stop-color="#fff" stop-opacity=".7"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
 </defs>
 <rect width="${w}" height="${h}" fill="url(#${id}l)"/>
 <circle cx="${gx}" cy="${gy}" r="${glowR}" fill="url(#${id}r)"/>
-<circle cx="${w / 2}" cy="${h / 2}" r="${ringR}" fill="none" stroke="${p.glow}" stroke-opacity=".22" stroke-width="${ringW}"/>
-<g filter="url(#${id}f)"><g transform="translate(${w / 2 - g / 2} ${h / 2 - g / 2}) scale(${scale})" fill="none" stroke="${p.glow}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${GLYPHS[glyphFor(seed || '')]}</g></g>
+<circle cx="${w / 2}" cy="${h / 2}" r="${ringR}" fill="none" stroke="${p.ink}" stroke-opacity=".2" stroke-width="${ringW}"/>
+<g transform="translate(${w / 2 - g / 2} ${h / 2 - g / 2}) scale(${scale})" fill="none" stroke="${p.ink}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${GLYPHS[glyphFor(seed || '')]}</g>
 </svg>`;
 }
 
@@ -86,7 +85,7 @@ export async function canvasJPEG(canvas, quality) {
 
 /** A rounded-square display on a stand: our original drawing of a kitchen screen. */
 export function homeViewGlyph(size = 20) {
-  return `<svg class="hv-glyph" width="${size}" height="${size}" viewBox="0 0 20 20" aria-hidden="true" fill="currentColor">
+  return `<svg width="${size}" height="${size}" viewBox="0 0 20 20" aria-hidden="true" fill="currentColor">
 <rect x="1" y="1.2" width="18" height="14.4" rx="4.6" fill="none" stroke="currentColor" stroke-width="2"/>
 <rect x="5.2" y="5.9" width="9.2" height="1.6" rx=".8"/><rect x="5.2" y="9.2" width="6.4" height="1.6" rx=".8" opacity=".6"/>
 <rect x="5.6" y="17.4" width="8.8" height="1.8" rx=".9"/></svg>`;

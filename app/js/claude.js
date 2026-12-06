@@ -7,6 +7,8 @@
 // anyone using that page. That is the point here: it's the user's own key, on their own phone.
 import { claudeImport, claudeNutrition, recipeAsText, ClaudeImportError, CLAUDE_MODELS } from './core/claude-import.js';
 import { readPage } from './core/page-reader.js';
+import { findWebPhotos, pagePhoto } from './core/claude-web.js';
+import { runTurn } from './core/assistant.js';
 
 let sdkPromise = null;
 const loadSDK = () => (sdkPromise ||= import('../vendor/anthropic-sdk.js'));
@@ -55,6 +57,27 @@ export const tidyWithClaude = ({ apiKey, model, recipe, signal }) =>
 /** Calories and macros for a saved recipe. Returns a value for recipe.nutrition. */
 export const nutritionWithClaude = ({ apiKey, model, recipe, signal }) =>
   withClaude(apiKey, (c) => claudeNutrition({ client: c, recipe, model, signal }));
+
+/** Real photos of a dish, found by Claude on recipe sites. Calls onPhoto as each arrives. */
+export const webPhotosWithClaude = ({ apiKey, title, cuisine, signal, onPhoto }) =>
+  withClaude(apiKey, (c) => findWebPhotos({ client: c, title, cuisine, signal, onPhoto }));
+
+/**
+ * One turn of a chat with Basil (core/assistant.js). Replies stream: onText gets each piece as
+ * it's written, so the chat fills in as Basil "speaks".
+ */
+export const chatWithClaude = ({ apiKey, model, system, messages, handlers, onText, onTool, signal }) =>
+  withClaude(apiKey, (c) => runTurn({
+    model, system, messages, handlers, onText, onTool, signal,
+    call: (params, { signal: sig, onText: say, onSearch }) => {
+      const stream = c.beta.messages.stream(params, sig ? { signal: sig } : undefined);
+      stream.on('text', say);
+      stream.on('streamEvent', (ev) => { if (ev.type === 'content_block_start' && ev.content_block?.type === 'server_tool_use') onSearch(); });
+      return stream.finalMessage();
+    },
+  }));
+
+export { pagePhoto };
 
 /** Checks a key without spending anything (the Models API is free). */
 export const checkKey = (apiKey, model) => withClaude(apiKey, async (c) => {
