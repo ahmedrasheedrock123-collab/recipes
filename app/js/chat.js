@@ -7,7 +7,7 @@
 import { icon } from './icons.js';
 import { escapeHTML as esc } from './core/page-renderer.js';
 import { metaLine } from './core/recipe.js';
-import { ASSISTANT, remember, forget, buildSystem, realSuggestions, historyMessages } from './core/assistant.js';
+import { ASSISTANT, remember, forget, buildSystem, realSuggestions, historyMessages, recipeText, recipeFields, recipeDiff, changedLabel } from './core/assistant.js';
 import { richText, speakable } from './core/rich-text.js';
 import { viaWsrv } from './core/claude-web.js';
 import { chatWithClaude, pagePhoto } from './claude.js';
@@ -29,12 +29,14 @@ const STARTERS = [
 const WORKING = {
   web_search: 'Searching the web…', suggest_recipes: 'Picking recipes for you…', show_saved_recipes: 'Looking through your recipes…',
   remember: 'Making a note…', forget: 'Updating my notes…', add_to_shopping_list: 'Adding to your shopping list…', plan_recipe: 'Updating your plan…',
+  open_recipe: 'Reading the recipe…', edit_recipe: 'Updating the recipe…', create_recipe: 'Saving the recipe…',
 };
 
 /**
  * `app` is what the chat needs from the rest of Simmer: state, settings, saveSettings, hasClaude,
  * artwork, flash, render, route, go, saveRecipe, saveShop, newShopItem, openSheet, closeSheet,
- * importLink.
+ * importLink, recipeChanged (after Basil edits one: republish its page), addRecipe (fields → saved
+ * recipe, with a photo search).
  */
 export function createChat(app) {
   const chat = {
@@ -57,7 +59,17 @@ export function createChat(app) {
       const r = app.state.recipes.find((x) => x.id === c.id);
       if (!r) return '';
       return `<a class="rcard" href="#/r/${encodeURIComponent(r.id)}"><span class="rcard-img">${app.artwork(r, 480, 330)}</span>
-        <div class="rcard-body"><span class="rcard-site">In your recipes</span><b>${esc(r.title)}</b><p>${esc(metaLine(r))}</p></div></a>`;
+        <div class="rcard-body"><span class="rcard-site">${c.fresh ? 'Saved to your recipes' : 'In your recipes'}</span><b>${esc(r.title)}</b><p>${esc(metaLine(r))}</p></div></a>`;
+    }
+    if (c.kind === 'edited') {
+      const r = app.state.recipes.find((x) => x.id === c.id);
+      if (!r) return '';
+      const what = changedLabel(Object.keys(c.before || {}));
+      return `<article class="rcard"><a class="rcard-img" href="#/r/${encodeURIComponent(r.id)}">${app.artwork(r, 480, 330)}</a>
+        <div class="rcard-body"><span class="rcard-site">${c.undone ? 'Change undone' : 'Recipe updated'}</span><b>${esc(r.title)}</b>
+          <p>${c.undone ? `Back to how it was.` : `Changed ${esc(what)}.`}</p>
+          <div class="rcard-actions"><a class="mini-btn solid" href="#/r/${encodeURIComponent(r.id)}">Open</a>
+          ${c.undone ? '' : `<button class="mini-btn ghost" data-action="basil-undo" data-m="${mi}" data-c="${ci}">${icon('undo', 14, 2.2)} Undo</button>`}</div></div></article>`;
     }
     return `<article class="rcard">
       <a class="rcard-img" href="${esc(c.url)}" target="_blank" rel="noopener" data-card="${esc(c.url)}" aria-label="Open ${esc(c.title)} on ${esc(c.site)}">${app.artwork({ title: c.title, imageURL: c.image ? viaWsrv(c.image, 600) : null }, 480, 330)}</a>
@@ -158,6 +170,31 @@ export function createChat(app) {
         for (const text of list) await app.saveShop(app.newShopItem(text, ASSISTANT));
         return list.length ? `Added ${list.length} item${list.length === 1 ? '' : 's'} to the shopping list.` : 'There was nothing to add.';
       },
+      open_recipe: ({ number }) => {
+        const r = numbered[number - 1];
+        if (!r) throw new Error('No recipe has that number.');
+        return recipeText(r);
+      },
+      edit_recipe: async ({ number, ...input }) => {
+        const r = numbered[number - 1];
+        if (!r) throw new Error('No recipe has that number.');
+        const { before, after } = recipeDiff(r, recipeFields(input, { base: r }));
+        const fields = Object.keys(after);
+        if (!fields.length) return 'That is already how the recipe is: nothing changed.';
+        Object.assign(r, after);
+        await app.saveRecipe(r);
+        app.recipeChanged(r);
+        live.cards.push({ kind: 'edited', id: r.id, title: r.title, before });
+        paintLive(live);
+        return `Saved. Changed ${changedLabel(fields)} of "${r.title}". It now reads:\n${recipeText(r)}`;
+      },
+      create_recipe: async (input) => {
+        const r = await app.addRecipe(recipeFields(input));
+        numbered.unshift(r);
+        live.cards.push({ kind: 'saved', id: r.id, title: r.title, fresh: true });
+        paintLive(live);
+        return `Saved "${r.title}" to their recipes (now number 1 in the box).`;
+      },
       plan_recipe: async ({ number, date }) => {
         const r = numbered[number - 1];
         if (!r) throw new Error('No recipe has that number.');
@@ -243,6 +280,15 @@ export function createChat(app) {
     'basil-new': () => { chat.controller?.abort(); stopSpeaking(); chat.messages = []; saveChat(); app.closeSheet(); repaint(); },
     'mem-delete': (el) => { chat.memory = chat.memory.filter((m) => m.id !== el.dataset.id); saveMemory(); memorySheet(); repaint(); },
     'basil-add': (el) => { const c = cardAt(el); if (c) app.importLink(c.url); },
+    'basil-undo': async (el) => {
+      const c = cardAt(el), r = c && app.state.recipes.find((x) => x.id === c.id);
+      if (!r || c.undone) return;
+      Object.assign(r, c.before);
+      await app.saveRecipe(r);
+      app.recipeChanged(r);
+      c.undone = true; saveChat(); repaint();
+      app.flash(`${r.title} is back to how it was`);
+    },
     'basil-skip': (el) => {
       const m = chat.messages[+el.dataset.m], c = cardAt(el);
       if (!c) return;
@@ -272,6 +318,12 @@ export function createChat(app) {
     },
     /** Opens the chat and asks something (used by "Ask Basil" buttons elsewhere). */
     ask: (prompt) => { app.go('#/basil'); setTimeout(() => send(prompt), 0); },
+    /** Opens the chat with the start of a message typed in, for the cook to finish. */
+    prefill: (text) => {
+      chat.draft = text;
+      app.go('#/basil');
+      setTimeout(() => { const box = $('#basil-input'); if (box) { box.value = text; box.focus(); box.setSelectionRange(text.length, text.length); } }, 50);
+    },
     openMemory: memorySheet,
     /** For backups. */
     memory: () => chat.memory,

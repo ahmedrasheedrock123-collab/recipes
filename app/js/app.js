@@ -7,7 +7,7 @@ import { parseIngredient } from './core/ingredient-line.js';
 import { formatMinutes } from './core/text-tools.js';
 import { escapeHTML as esc } from './core/page-renderer.js';
 import { PARSE_SOURCES, newRecipe, emptyDraft, draftFromRecipe, applyDraft, metaLine, totalMinutes, starterRecipe } from './core/recipe.js';
-import { importText, importPayload, looksLikePayload, linkIn } from './core/importer.js';
+import { importText, importPayload, looksLikePayload, linkIn, finishDraft } from './core/importer.js';
 import { splitForHomeView } from './core/steps.js';
 import { publishRecipe, unpublishRecipe, isConfigured, publisherFor } from './core/launcher.js';
 import { guessRepoFromLocation, siteBase } from './core/github.js';
@@ -18,7 +18,8 @@ import { scaleIngredient, scaleStep, baseServings, scaledRecipe } from './core/s
 import { importWithClaude, tidyWithClaude, nutritionWithClaude, checkKey, CLAUDE_MODELS, webPhotosWithClaude } from './claude.js';
 import { ASSISTANT } from './core/assistant.js';
 import { createChat } from './chat.js';
-import { perServing, nutritionStale } from './core/nutrition.js';
+import { perServing, nutritionStale, nutritionBasis } from './core/nutrition.js';
+import { metricRecipe } from './core/units.js';
 
 // ───────────────────────── Settings (localStorage) ─────────────────────────
 
@@ -75,6 +76,15 @@ const chat = createChat({
   saveRecipe: (r) => saveRecipe(r), saveShop: (i) => saveShop(i), newShopItem: (...a) => newShopItem(...a),
   openSheet: (...a) => openSheet(...a), closeSheet: () => closeSheet(),
   importLink: (url) => { state.addText = url; go('#/add'); runWithClaude({ url }); },
+  recipeChanged: (r) => prepareAhead(r),
+  addRecipe: async (fields) => {
+    const d = finishDraft({ ...emptyDraft(), ...fields, parsedBy: 'basil' }, { ...settings, enrich: true });
+    const r = applyDraft(newRecipe(), d);
+    await saveRecipe(r);
+    prepareAhead(r, { onlyIfNew: true });
+    photoInBackground(r.id);
+    return r;
+  },
 });
 
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -1285,6 +1295,7 @@ const actions = {
       { action: 'plan-open', id: r.id, icon: 'calendar', label: 'Plan for a Day…' },
       { action: 'to-list', id: r.id, icon: 'basket', label: 'Add to Shopping List' },
     ];
+    if (hasClaude()) items.splice(1, 0, { action: 'basil-about', id: r.id, icon: 'leaf', label: 'Ask Basil to Change It…' });
     if (r.publishedURL) {
       const link = safariLink(r.publishedURL);
       items.push({ href: link.href, target: link.target, icon: 'compass', label: 'Open Page in Safari' },
@@ -1382,6 +1393,7 @@ const actions = {
   },
   'reminders-help': () => remindersHelp(),
   'ask-basil': (el) => chat.ask(el.dataset.prompt),
+  'basil-about': (el) => { closeSheet(); chat.prefill(`In my ${byId(el.dataset.id).title} recipe, `); },
   'clear-checked': async () => {
     for (const i of state.shopping.filter((x) => x.isDone)) await db.delete('shopping', i.id);
     state.shopping = state.shopping.filter((x) => !x.isDone);
@@ -1572,6 +1584,22 @@ async function loadAll() {
   state.shopping = await db.all('shopping');
 }
 
+/**
+ * Recipes saved before Simmer went UK metric: converted once ("1 cup / 240 ml" → "240 ml",
+ * "1.5 lb" → "680 g", 350°F → 180°C). A current nutrition estimate stays current (same food), and
+ * a published page is republished with the new amounts.
+ */
+async function metricAll() {
+  for (const r of state.recipes.filter((x) => x.units !== 'uk')) {
+    const fresh = r.nutrition && !nutritionStale(r);
+    const changed = metricRecipe(r);
+    r.units = 'uk';
+    if (fresh && changed) r.nutrition = { ...r.nutrition, basis: nutritionBasis(r) };
+    await saveRecipe(r);
+    if (changed && r.publishedHash) prepareAhead(r);
+  }
+}
+
 /** Recipe data in the address (#import=<payload>), e.g. a link made by another Simmer. */
 function takeImportFromHash() {
   const h = location.hash;
@@ -1592,6 +1620,7 @@ window.addEventListener('scroll', onScroll, { passive: true });
 
 (async function boot() {
   await loadAll();
+  await metricAll();
   takeImportFromHash();
   render();
   persist();
