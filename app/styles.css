@@ -84,7 +84,7 @@ body.no-tabs #view { padding-bottom: calc(var(--safe-bottom) + 110px); }
 .link-btn { color: var(--accent); font: 600 16px/1 var(--sans); padding: 10px 2px; text-decoration: none; }
 .mini-btn {
   display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 8px 13px; border-radius: 999px;
-  background: var(--accent-soft); color: var(--accent); font: 600 13.5px/1 var(--sans); transition: transform 0.12s;
+  background: var(--accent-soft); color: var(--accent); font: 600 13.5px/1 var(--sans); text-decoration: none; transition: transform 0.12s;
 }
 .mini-btn.solid { background: var(--ink); color: #fff; }
 .mini-btn.ghost { background: var(--sunken); color: var(--ink-2); }
