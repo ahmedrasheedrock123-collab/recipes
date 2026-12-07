@@ -39,6 +39,10 @@ It does the same jobs as the Simmer iPhone app, written as a web page:
   shows what it finds as cards with a photo: **Add** imports one like a pasted link, **Not for
   me** teaches it what to avoid. It can add things to your shopping list and put a recipe on
   your plan.
+  - **It can change your recipes.** "Make my chilli serve 4 for good", "swap the beef for
+    turkey", "shorten the steps", "save that as a recipe". Basil reads the recipe, saves the
+    change and shows a card with **Undo**. On a recipe, **⋯ → Ask Basil to Change It…** starts
+    the message for you.
   - **It learns about you.** Tell it you're vegetarian on weekdays, cook for two or hate
     coriander, and it writes a short note and uses it from then on. **••• → What Basil
     remembers** shows every note; delete any, or add your own.
@@ -47,8 +51,13 @@ It does the same jobs as the Simmer iPhone app, written as a web page:
     how well the microphone works in a Home Screen web app depends on your iOS version. If it
     doesn't, the keyboard's own dictation key always works.
 - **A headline for the time of day:** breakfast, lunch, later, tonight or a late-night bite.
-- **Servings − / +** on every recipe: the amounts in the ingredients (and the weights and
-  spoons in the steps) change to match. The shopping list and the HomeView page use the
+- **UK metric throughout:** grams and kilograms, millilitres and litres, °C and centimetres
+  (teaspoons, tablespoons and cups stay). American recipes are converted as they come in:
+  "1.5 pounds or 1 kilogram beef" becomes "1 kg beef", "1 cup / 240 ml wine" becomes "240 ml
+  wine", 350°F becomes 180°C, and a step that mentioned the other measure is changed to match.
+  Recipes saved before this are converted once, the first time the new version opens.
+- **Servings − / +** on every recipe: every amount in the ingredients (and the weights and
+  spoons in the steps) changes to match; 1 kg for 6 becomes 700 g for 4. The shopping list and the HomeView page use the
   servings you chose; the saved recipe keeps its own amounts.
 - **Plan** the week (or tap **Let Basil plan it**).
 - **Shopping list, one ingredient at a time.** On a recipe, tap the basket next to an
@@ -209,6 +218,7 @@ that instead. If Claude is unavailable, pasted text is still read by Simmer's si
 | Send the list to Reminders | **Shopping** → **•••** → **Send to Reminders** (see below) |
 | Ask for ideas, or anything about cooking | **Basil** tab: type, or tap the microphone |
 | See or change what Basil knows about you | **Basil** → **•••** → **What Basil remembers** |
+| Change a recipe by asking | Recipe → **⋯** → **Ask Basil to Change It…**, or just tell Basil which recipe |
 | Stop publishing a recipe's page | Recipe → **⋯** → **Unpublish Page** (deletes the page; a new address is used next time) |
 
 ### Shopping list to Reminders
@@ -321,7 +331,8 @@ web/
       page-reader.js      opens a page Claude can't (via r.jina.ai): its recipe data as text, its photo
       video-photo.js      a recipe from a YouTube video gets the video's thumbnail as its photo
       claude-web.js       Claude + web search: real dish photos; your taste in a few lines
-      assistant.js        Basil: persona, memory, tools, the tool loop for one chat turn
+      assistant.js        Basil: persona, memory, tools (incl. reading and editing recipes), the tool loop
+      units.js            UK metric: one measure per amount, imperial → metric, °F → °C, inches → cm
       rich-text.js        Basil's replies as safe HTML, and as text to speak
       nutrition.js        per-serving totals from Claude's per-ingredient estimate; out-of-date check
       steps.js            step grouping for HomeView
