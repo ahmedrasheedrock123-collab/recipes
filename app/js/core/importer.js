@@ -10,6 +10,7 @@ import { heuristicParse } from './heuristic-parser.js';
 import { inlineQuantities } from './step-enricher.js';
 import { emptyDraft } from './recipe.js';
 import { splitForHomeView } from './steps.js';
+import { metricRecipe } from './units.js';
 import { smartTags, mergeTags } from './tags.js';
 import { makeNutrition } from './nutrition.js';
 import { htmlToText, minutesIn, minutesISO, stripTags, splitLines, trimWS } from './text-tools.js';
@@ -170,11 +171,13 @@ export function draftFromPayload(p) {
 
 /**
  * Every import ends here: quantities into the steps (unless Apple Intelligence already did it),
- * steps sized for HomeView's one-step-per-swipe view, then smart tags.
+ * steps sized for HomeView's one-step-per-swipe view, then smart tags. Amounts are in UK metric
+ * first, so the quantities copied into steps are too.
  */
 export function finishDraft(d, { enrich = true, quantitiesInSteps = true, splitSteps = false } = {}) {
   // An http:// photo is blocked inside an https app and page; the https:// address nearly always works.
   if (typeof d.imageURL === 'string') d.imageURL = d.imageURL.replace(/^http:\/\//i, 'https://');
+  metricRecipe(d);
   if (enrich && quantitiesInSteps) d.steps = inlineQuantities(d.steps, d.ingredients);
   if (splitSteps) d.steps = splitForHomeView(d.steps);
   d.tags = mergeTags(d.tags || [], smartTags(d)).slice(0, 6);

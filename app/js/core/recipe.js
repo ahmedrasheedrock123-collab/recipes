@@ -1,5 +1,6 @@
 // Port of Mise/Models/Recipe.swift: the recipe record, drafts and the sample recipe.
 import { formatMinutes } from './text-tools.js';
+import { metricRecipe } from './units.js';
 
 export const PARSE_SOURCES = {
   schema: { label: "Read from the page's recipe data", icon: 'doc' },
@@ -7,6 +8,7 @@ export const PARSE_SOURCES = {
   claude: { label: 'Read by Claude', icon: 'sparkles' },
   rules: { label: 'Read by simple rules – please check', icon: 'check' },
   manual: { label: 'Written by you', icon: 'pencil' },
+  basil: { label: 'Written with Basil', icon: 'leaf' },
 };
 
 /** Long, unguessable path segment so pages stay unlisted. */
@@ -85,6 +87,8 @@ export function applyDraft(r, d) {
   r.tags = clean(d.tags || []);
   r.nutrition = d.nutrition || null; // kept even if ingredients changed: the page shows it as out of date
   r.parsedBy = d.parsedBy;
+  metricRecipe(r); // typed "1 lb" is saved as "450 g"
+  r.units = 'uk';
   return r;
 }
 
